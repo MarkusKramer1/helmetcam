@@ -23,7 +23,7 @@ gesteuert über eine Webapp im Handy-Browser. Fünf Setups: **CAM1 … CAM5**.
 Voraussetzung: Ubuntu 22.04/24.04, Internet, sudo-Rechte.
 
 ```bash
-git clone git@github.com:MarkusKramer1/helmetcam.git ~/helmetcam
+git clone https://github.com/MarkusKramer1/helmetcam.git ~/helmetcam
 cd ~/helmetcam
 ./setup.sh CAM3
 ```
