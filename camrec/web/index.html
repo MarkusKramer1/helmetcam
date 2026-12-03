@@ -65,6 +65,29 @@
   #btnAck { width: 100%; margin-top: 6px; padding: 12px; background: #3a3f47; }
   .sound { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; font-size: 13px; }
   .sound button { padding: 8px 12px; font-size: 13px; }
+  .tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 12px; }
+  .tabs button { padding: 10px; background: var(--card); border: 1px solid var(--line); color: var(--mute); }
+  .tabs button.on { background: var(--acc); color: #fff; border-color: var(--acc); }
+  .hidden { display: none !important; }
+  .steps { display: grid; gap: 8px; margin-top: 10px; }
+  .step { display: flex; gap: 10px; align-items: center; justify-content: space-between; padding: 10px;
+          background: #141920; border-radius: 10px; }
+  .step b { display: block; } .step small { color: var(--mute); }
+  .step .done { color: var(--ok); font-weight: 700; white-space: nowrap; }
+  .step button { padding: 10px 14px; white-space: nowrap; background: var(--acc); }
+  .act { display: grid; gap: 8px; margin-top: 10px; }
+  .act a.big, .act button { display: block; text-align: center; padding: 14px; border-radius: 12px; font-weight: 700;
+                            background: var(--acc); color: #fff; text-decoration: none; }
+  .act input { font: inherit; padding: 12px; border-radius: 10px; border: 1px solid var(--line); background: #0d1014;
+               color: var(--fg); width: 100%; }
+  .yesno { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  pre.console { background: #0b0d10; border-radius: 8px; padding: 8px; font-size: 11px; line-height: 1.3; max-height: 260px;
+                overflow: auto; white-space: pre-wrap; word-break: break-all; color: #c9d1d9; margin: 8px 0 0; }
+  .sendrow { display: grid; grid-template-columns: 1fr auto; gap: 6px; margin-top: 6px; }
+  .sendrow input { font: inherit; font-size: 13px; padding: 8px; border-radius: 8px; border: 1px solid var(--line);
+                   background: #0d1014; color: var(--fg); }
+  .sendrow button { padding: 8px 12px; font-size: 13px; }
+  .note { color: var(--mute); font-size: 13px; margin-top: 8px; }
 </style>
 </head>
 <body>
@@ -74,8 +97,10 @@
   <div class="right"><div id="bat">Akku –</div><div id="disk">Speicher –</div></div>
 </header>
 <div id="msg" class="msg"></div>
+<div class="tabs"><button id="tabCam" class="on">Kamera</button><button id="tabClaude">Claude</button></div>
 <div id="alarms" class="alarms"><div id="alarmList"></div><button id="btnAck">Alarm quittieren (Ansagen aus)</button></div>
 
+<div id="pageCam">
 <div class="card">
   <div class="controls">
     <button id="btnRec">● Aufnahme starten</button>
@@ -118,6 +143,28 @@
 
 <div class="card">
   <details id="recs"><summary>Aufnahmen</summary><table id="recTable"></table></details>
+</div>
+
+</div>
+
+<div id="pageClaude" class="hidden">
+<div class="card">
+  <div class="row"><h2>Claude Code auf diesem Laptop</h2><span id="cVer" class="note" style="margin:0"></span></div>
+  <div class="steps">
+    <div class="step"><div><b>1. Installieren</b><small id="c1t">–</small></div><span id="c1"></span></div>
+    <div class="step"><div><b>2. Anmelden</b><small id="c2t">–</small></div><span id="c2"></span></div>
+    <div class="step"><div><b>3. Fernsteuerung</b><small id="c3t">–</small></div><span id="c3"></span></div>
+  </div>
+  <div id="cAct" class="act"></div>
+  <div id="cHelp" class="note"></div>
+</div>
+<div class="card">
+  <details id="cDet"><summary>Ausgabe</summary>
+    <pre id="cOut" class="console"></pre>
+    <div class="sendrow"><input id="cIn" placeholder="Eingabe an den laufenden Vorgang" autocomplete="off" autocapitalize="off">
+      <button id="cSend">Senden</button></div>
+  </details>
+</div>
 </div>
 
 <script>
@@ -205,6 +252,7 @@ function renderAlarms(list, offline) {
   let fresh = false;
   for (const a of list) if (a.level === "crit" && !a.ack && !seenAlarms.has(a.key + a.since)) { seenAlarms.add(a.key + a.since); fresh = true; }
   if (fresh || (offline && Date.now() - lastBeep > 15000)) { lastBeep = Date.now(); phoneAlert(); }
+}
 
 function addImu(list, buf) {
   for (const s of list) buf.push(s);
@@ -233,7 +281,7 @@ async function pollStatus() {
   for (;;) {
     if (!visible()) { await sleep(500); continue; }
     try {
-      const q = "/api/status?" + (preview ? "live=1&" : "") + (imuSince != null ? "imu_since=" + imuSince : "");
+      const q = "/api/status?" + (preview && tab === "cam" ? "live=1&" : "") + (imuSince != null ? "imu_since=" + imuSince : "");
       st = await api(q);
       addImu(st.imu.gyro, G); addImu(st.imu.accel, A);
       const last = st.imu.gyro.length ? st.imu.gyro[st.imu.gyro.length - 1][0] : null;
@@ -257,7 +305,7 @@ let loopsRunning = false;
 async function imgLoop(img, path, period) {
   let url = null;
   while (preview) {
-    if (!visible() || !st || !(st.state === "preview" || st.state === "recording")) { await sleep(400); continue; }
+    if (!visible() || tab !== "cam" || !st || !(st.state === "preview" || st.state === "recording")) { await sleep(400); continue; }
     const t = performance.now();
     try {
       const r = await fetch(path + (path.includes("?") ? "&" : "?") + "t=" + Date.now(), { cache: "no-store" });
@@ -286,6 +334,79 @@ $("btnMark").onclick = async () => {
         setTimeout(() => $("btnMark").textContent = "⚑ Marke", 1500); if (navigator.vibrate) navigator.vibrate(60); }
   catch (e) { alert(e.message); }
 };
+// ------------------------------------------------------------------ Tabs
+let tab = "cam";
+try { tab = localStorage.getItem("tab") || "cam"; } catch (e) {}
+function showTab(t) {
+  tab = t; try { localStorage.setItem("tab", t); } catch (e) {}
+  $("pageCam").classList.toggle("hidden", t !== "cam"); $("pageClaude").classList.toggle("hidden", t !== "claude");
+  $("tabCam").classList.toggle("on", t === "cam"); $("tabClaude").classList.toggle("on", t === "claude");
+  if (t === "claude") pollClaude();
+}
+$("tabCam").onclick = () => showTab("cam");
+$("tabClaude").onclick = () => showTab("claude");
+
+// ------------------------------------------------------------------ Claude
+let cs = null, cPolling = false;
+const esc = t => String(t).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+async function claudeAct(act, body) {
+  try {
+    const j = await api("/api/claude/" + act, { method: "POST", body: body ? JSON.stringify(body) : undefined,
+                                                 headers: { "Content-Type": "application/json" } });
+    cs = j.claude; renderClaude();
+  } catch (e) { alert(e.message); }
+}
+// nur bei Änderung neu zeichnen – sonst gehen Tipps auf Knöpfe verloren, die gerade ersetzt werden
+const setHTML = (el, h) => { if (el._h !== h) { el.innerHTML = h; el._h = h; } };
+function renderClaude() {
+  const c = cs; if (!c) return;
+  const job = c.job && c.job.running ? c.job.kind : null;
+  $("cVer").textContent = c.version || "";
+  const btn = (label, act) => '<button onclick="claudeAct(\'' + act + '\')">' + label + "</button>";
+  const ok = '<span class="done">✓</span>';
+  $("c1t").textContent = c.installed ? "installiert" : job === "install" ? "wird installiert …" : "nicht installiert";
+  setHTML($("c1"), c.installed ? ok : job === "install" ? "" : btn("Installieren", "install"));
+  $("c2t").textContent = c.logged_in ? (c.account || "angemeldet") + (c.plan ? " · " + c.plan : "") : job === "login" ? "Anmeldung läuft …" : "nicht angemeldet";
+  setHTML($("c2"), !c.installed ? "" : c.logged_in ? ok : job === "login" ? "" : btn("Anmelden", "login"));
+  $("c3t").textContent = job === "remote" ? "läuft – in der Claude-App öffnen" : c.remote_wanted ? "wird gestartet …" : "aus";
+  setHTML($("c3"), !c.logged_in ? "" : job === "remote" ? btn("Stoppen", "stop") : job ? "" : btn("Starten", "remote"));
+  let a = "";
+  if (c.prompt && c.prompt.type === "yesno")
+    a += '<div class="note" style="color:var(--fg)">' + esc(c.prompt.text) + '</div><div class="yesno">' +
+         '<button onclick="claudeAct(\'send\',{text:\'y\'})">Ja</button><button style="background:var(--line)" onclick="claudeAct(\'send\',{text:\'n\'})">Nein</button></div>';
+  if (job === "login" && c.login_url)
+    a += '<a class="big" target="_blank" rel="noopener" href="' + esc(c.login_url) + '">① Anmeldeseite öffnen</a>' +
+         '<input id="cCode" placeholder="② Code von der Seite hier einfügen" autocomplete="off" autocapitalize="off">' +
+         '<button onclick="claudeAct(\'send\',{text:$(\'cCode\').value.trim()})">③ Code senden</button>';
+  if (job === "remote")
+    a += '<a class="big" target="_blank" rel="noopener" href="' + esc(c.session_url || "https://claude.ai/code") + '">In Claude öffnen</a>';
+  if (job && job !== "remote") a += '<button style="background:var(--line)" onclick="claudeAct(\'stop\')">Abbrechen</button>';
+  if (!job && c.job && c.job.exit && c.job.exit !== 0)
+    a += '<div class="note" style="color:var(--warn)">Letzter Vorgang (' + c.job.kind + ') mit Fehler ' + c.job.exit + ' beendet – siehe Ausgabe.</div>';
+  setHTML($("cAct"), a);
+  setHTML($("cHelp"), job === "remote"
+    ? "Claude-App → Code → Sitzung <b>" + esc(st ? st.cam_id : "") + " Helmkamera</b>. Claude arbeitet im Repo-Ordner dieses Laptops und kann z. B. <code>camrec log</code> lesen und den Dienst mit <code>camrec restart</code> neu starten – die Sitzung läuft danach weiter."
+    : !c.installed ? "Braucht Internet über den Hotspot. Installiert ohne Admin-Rechte nach ~/.local/bin."
+    : !c.logged_in ? "Anmeldung mit deinem Claude-Konto (Abo nötig). Die Seite zeigt nach dem Anmelden einen Code – den hier einfügen." : "");
+  const out = $("cOut"), atEnd = out.scrollTop + out.clientHeight >= out.scrollHeight - 20;
+  out.textContent = (c.output || []).join("\n") || "(keine Ausgabe)";
+  if (atEnd) out.scrollTop = out.scrollHeight;
+}
+async function pollClaude() {
+  if (cPolling) return; cPolling = true;
+  while (tab === "claude") {
+    if (visible()) {
+      try { cs = await api("/api/claude"); renderClaude(); }
+      catch (e) { setHTML($("cAct"), '<div class="note" style="color:var(--warn)">' + esc(e.message) + "</div>"); }
+    }
+    await sleep(1000);
+  }
+  cPolling = false;
+}
+$("cSend").onclick = () => { const v = $("cIn").value; $("cIn").value = ""; claudeAct("send", { text: v }); };
+$("cIn").onkeydown = e => { if (e.key === "Enter") $("cSend").onclick(); };
+showTab(tab);
+
 $("btnAck").onclick = async () => { try { await api("/api/ack", { method: "POST" }); } catch (e) { alert(e.message); } };
 $("btnSound").onclick = async () => { try { await api("/api/soundtest", { method: "POST" }); } catch (e) { alert(e.message); } };
 $("recs").ontoggle = async () => {

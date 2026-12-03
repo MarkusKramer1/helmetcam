@@ -8,7 +8,7 @@
 #    meldet Probleme laut über die Lautsprecher (Ton + Ansage)
 #
 # Erneut ausführbar (z. B. mit anderer ID). Als normaler Benutzer starten, nicht mit sudo.
-# Optionen per Umgebungsvariable: PSK=<passwort> PORT=<port> DATA_DIR=<ordner> LID_IGNORE=1
+# Optionen per Umgebungsvariable: PSK=<passwort> PORT=<port> DATA_DIR=<ordner> LID_IGNORE=1 CLAUDE=0
 set -euo pipefail
 
 ID="${1:-}"
@@ -62,6 +62,16 @@ python3 -m venv "$REPO/.venv"
 "$REPO/.venv/bin/pip" install -q --upgrade pip
 "$REPO/.venv/bin/pip" install -q -r "$REPO/requirements.txt"
 "$REPO/.venv/bin/python" -c "import pyrealsense2, cv2, numpy; print('   pyrealsense2', pyrealsense2.__version__, '| OpenCV', cv2.__version__)"
+# Claude Code (Fernwartung vom Handy, Tab "Claude" in der Webapp); geht auch später über die Webapp
+if [[ "${CLAUDE:-1}" == "1" ]]; then
+  if "$REPO/.venv/bin/python" -c "import sys; sys.path.insert(0, '$REPO'); from camrec.claude import find_claude; sys.exit(0 if find_claude() else 1)" 2>/dev/null; then
+    echo "   Claude Code: vorhanden"
+  elif curl -fsSL https://claude.ai/install.sh | bash >/dev/null 2>&1; then
+    echo "   Claude Code: installiert (~/.local/bin/claude) – anmelden in der Webapp, Tab \"Claude\""
+  else
+    echo "   Claude Code: Installation fehlgeschlagen – später in der Webapp, Tab \"Claude\""
+  fi
+fi
 
 # ---------------------------------------------------------------------------------------------------
 step "3/7 Kamerazugriff (udev)"
@@ -118,6 +128,12 @@ polkit.addRule(function(action, subject) {
        action.id == "org.freedesktop.NetworkManager.wifi.scan")) {
     return polkit.Result.YES;
   }
+  // camrec start/stop/restart ohne Passwort (auch für Claude bei der Fernwartung)
+  if (subject.user == "$USER_NAME" && action.id == "org.freedesktop.systemd1.manage-units" &&
+      action.lookup("unit") == "camrec.service" &&
+      ["start", "stop", "restart"].indexOf(action.lookup("verb")) >= 0) {
+    return polkit.Result.YES;
+  }
 });
 EOF
 fi
@@ -146,7 +162,7 @@ fi
 # ---------------------------------------------------------------------------------------------------
 step "7/7 Dienst camrec"
 GROUPS_OK=""
-for g in video render plugdev audio; do getent group "$g" >/dev/null && GROUPS_OK+="$g "; done
+for g in video render plugdev audio systemd-journal adm; do getent group "$g" >/dev/null && GROUPS_OK+="$g "; done
 sudo tee /etc/systemd/system/camrec.service >/dev/null <<EOF
 [Unit]
 Description=RealSense-Helmkamera $ID (Webapp http://$NAME.local)
@@ -204,6 +220,7 @@ Fertig – $ID ist eingerichtet.
   Webapp:         http://$NAME.local$( [[ "$PORT" == 80 ]] || echo ":$PORT" )
   Aufnahmen:      $DATA_DIR
   Befehle:        camrec status | start | stop | log | update
+  Fernwartung:    Webapp, Tab "Claude" (installieren, anmelden, Fernsteuerung starten)
 
 Der Dienst startet automatisch beim Booten. Laptop zuklappen, in den Rucksack, im Handy die Webapp öffnen.
 EOF

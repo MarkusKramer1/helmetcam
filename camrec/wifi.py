@@ -4,6 +4,7 @@ NetworkManager verbindet sich von selbst nur, wenn gerade kein anderes WLAN akti
 autoconnect-priority wirft ein bestehendes WLAN (z. B. eduroam) nicht raus. Daher prüft dieser Thread
 regelmäßig, ob die SSID sichtbar ist, und aktiviert dann die Verbindung camrec-<ID> selbst.
 """
+import ipaddress
 import shutil
 import subprocess
 import threading
@@ -26,6 +27,7 @@ class HotspotWatcher:
         self.interval = interval
         self.ssid = None
         self.ip = None          # IPv4 im Hotspot-Netz, solange verbunden
+        self.net = None         # Hotspot-Netz (ipaddress.IPv4Network), z. B. 172.20.10.0/28
         self.device = None
         self._last_msg = None
         if shutil.which("nmcli") is None:
@@ -55,9 +57,17 @@ class HotspotWatcher:
                 ip = None
                 for addr in _nm("-g", "IP4.ADDRESS", "device", "show", dev).replace("|", "\n").split():
                     ip = addr.split("/")[0]
+                    self.net = ipaddress.ip_interface(addr).network
                     break
                 return dev, ip
+        self.net = None
         return None, None
+
+    def in_hotspot(self, client_ip):
+        try:
+            return self.device is not None and self.net is not None and ipaddress.ip_address(client_ip) in self.net
+        except ValueError:
+            return False
 
     def _visible(self):
         out = _nm("-t", "-f", "SSID", "device", "wifi", "list", "--rescan", "auto", timeout=30)

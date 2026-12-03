@@ -23,10 +23,11 @@ case "${1:-status}" in
   mark)    curl -fsS -X POST "$URL/api/mark?label=$(python3 -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1]))" "${2:-}")"; echo ;;
   list)    curl -fsS "$URL/api/recordings" | python3 -c "import sys,json; [print(f\"{r['name']:32s} {r.get('duration_s','?'):>8} s {r['size_mb']:>9} MB\") for r in json.load(sys.stdin)]" ;;
   log)     journalctl -u camrec -f -n 50 ;;
-  restart) sudo systemctl restart camrec ;;
+  restart) systemctl --no-ask-password restart camrec 2>/dev/null || sudo systemctl restart camrec ;;
   update)  git -C "$REPO" pull --ff-only
            "$REPO/.venv/bin/pip" install -q -r "$REPO/requirements.txt"
-           sudo systemctl restart camrec && echo "aktualisiert und neu gestartet" ;;
+           { systemctl --no-ask-password restart camrec 2>/dev/null || sudo systemctl restart camrec; } &&
+             echo "aktualisiert und neu gestartet" ;;
   check)   shift; "$REPO/.venv/bin/python" "$REPO/tools/check_recording.py" "$@" ;;
   *)       sed -n '2,11p' "$0"; exit 1 ;;
 esac

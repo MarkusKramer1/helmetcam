@@ -24,12 +24,13 @@ from urllib.parse import parse_qs, urlparse
 from .camera import CameraService, CamError, MdnsPublisher, log, web_name
 from .wifi import HotspotWatcher
 from .alarm import Alarms, Speaker
+from .claude import ClaudeManager
 
 WEB = Path(__file__).parent / "web"
 DEFAULT_CONFIG = "/etc/camrec.json"
 
 
-def make_handler(cam, alarms, index_html):
+def make_handler(cam, alarms, claude, claude_allowed, index_html):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -70,6 +71,10 @@ def make_handler(cam, alarms, index_html):
                     return self._send(200, jpg, "image/jpeg") if jpg else self._send(503, {"error": "kein Bild"})
                 if u.path == "/api/recordings":
                     return self._send(200, cam.recordings())
+                if u.path == "/api/claude":
+                    if not claude_allowed(self.client_address[0]):
+                        return self._send(403, {"error": "Claude nur aus dem Handy-Hotspot erreichbar"})
+                    return self._send(200, claude.status())
                 if u.path == "/favicon.ico":
                     return self._send(204, b"", "image/x-icon")
                 self._send(404, {"error": "unbekannt"})
@@ -83,9 +88,26 @@ def make_handler(cam, alarms, index_html):
             u = urlparse(self.path)
             q = parse_qs(u.query)
             n = int(self.headers.get("Content-Length") or 0)
-            if n:
-                self.rfile.read(n)
+            body = self.rfile.read(n) if n else b""
             try:
+                if u.path.startswith("/api/claude/"):
+                    if not claude_allowed(self.client_address[0]):
+                        return self._send(403, {"error": "Claude nur aus dem Handy-Hotspot erreichbar"})
+                    act = u.path.rsplit("/", 1)[1]
+                    if act == "install":
+                        claude.install()
+                    elif act == "login":
+                        claude.login()
+                    elif act == "remote":
+                        claude.remote()
+                    elif act == "stop":
+                        claude.stop()
+                    elif act == "send":  # Text im Body (Anmelde-Code gehört nicht in die URL)
+                        d = json.loads(body or b"{}")
+                        claude.send(str(d.get("text", "")), enter=bool(d.get("enter", True)))
+                    else:
+                        return self._send(404, {"error": "unbekannt"})
+                    return self._send(200, {"ok": True, "claude": claude.status()})
                 if u.path == "/api/start":
                     cam.start_recording()
                 elif u.path == "/api/stop":
@@ -101,7 +123,7 @@ def make_handler(cam, alarms, index_html):
                 else:
                     return self._send(404, {"error": "unbekannt"})
                 self._send(200, {"ok": True, "status": cam.status()})
-            except CamError as ex:
+            except (CamError, RuntimeError) as ex:
                 self._send(409, {"error": str(ex)})
             except Exception as ex:
                 log("POST", u.path, ex)
@@ -164,13 +186,25 @@ def main():
     alarms = Alarms(Speaker(cfg))
     cam = CameraService(cfg, alarms)
     index_html = (WEB / "index.html").read_text().replace("{{CAM_ID}}", cfg["cam_id"])
-    srv = ThreadingHTTPServer(("0.0.0.0", int(cfg["port"])), make_handler(cam, alarms, index_html))
+    claude = ClaudeManager(cfg["cam_id"], cfg["data_dir"])
+    wifi_ref = {}
+
+    def claude_allowed(ip):
+        """Fernzugriff auf den Laptop nur aus dem (WPA-geschützten) Handy-Hotspot oder lokal."""
+        if ip in ("127.0.0.1", "::1") or cfg.get("claude_any_network"):
+            return True
+        w = wifi_ref.get("w")
+        return w is not None and w.in_hotspot(ip)
+
+    srv = ThreadingHTTPServer(("0.0.0.0", int(cfg["port"])),
+                              make_handler(cam, alarms, claude, claude_allowed, index_html))
     srv.daemon_threads = True
     spoken_id = f"Kamera {cfg['cam_id'][3:]}" if cfg["cam_id"].startswith("CAM") else cfg["cam_id"]
     if not alarms.is_active("crash"):
         alarms.speaker.say("info", f"{spoken_id} bereit.")
     wifi = None if args.no_wifi or not cfg.get("auto_hotspot", True) else HotspotWatcher(
         cfg["cam_id"], on_connect=lambda: alarms.speaker.say("info", "Mit dem Handy verbunden."))
+    wifi_ref["w"] = wifi
     if not args.no_mdns:
         MdnsPublisher(cfg["cam_id"], int(cfg["port"]), ip_source=(lambda: wifi.ip) if wifi else None)
 
@@ -188,6 +222,7 @@ def main():
     try:
         srv.serve_forever(poll_interval=0.5)
     finally:
+        claude.shutdown()
         cam.shutdown(clean=clean["v"])
         log("Beendet")
     return 0

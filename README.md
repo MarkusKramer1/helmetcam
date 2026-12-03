@@ -87,6 +87,21 @@ Für Warnungen und Alarme wird kurz auf `sound_volume` (Standard 100 %) gestellt
   eingeschaltetem Bildschirm. Den Ton am Handy erlaubt der Browser erst nach einer Berührung der Seite.
 - Abschalten: `"sound": false` in `/etc/camrec.json`, dann `camrec restart`.
 
+## Fernwartung mit Claude (Tab „Claude“)
+
+Für Fehlersuche und Reparaturen vom Handy aus, ohne Laptop aufzuklappen:
+
+1. **Installieren** – Claude Code (offizielles Skript, ohne Admin-Rechte nach `~/.local/bin`). Macht `setup.sh`
+   schon, sonst per Knopf (braucht Internet über den Hotspot).
+2. **Anmelden** – „Anmeldeseite öffnen“, mit dem eigenen Claude-Konto (Abo) anmelden, den angezeigten Code
+   kopieren und in der Webapp einfügen.
+3. **Fernsteuerung starten** – beim ersten Mal fragt Claude, ob es dem Repo-Ordner vertrauen darf: **Ja**.
+   Danach in der **Claude-App → Code** die Sitzung „CAM3 Helmkamera“ öffnen.
+
+Claude arbeitet im Repo-Ordner des Laptops, kann das Log lesen (`camrec log`), Code ändern und den Dienst mit
+`camrec restart` neu starten (ohne Passwort). Die Fernsteuerung läuft nach dem Neustart in derselben Sitzung weiter.
+Der Tab ist nur aus dem Handy-Hotspot erreichbar, nicht aus anderen Netzen (z. B. eduroam).
+
 ## Daten
 
 ```
@@ -141,6 +156,7 @@ Entfernen: `./uninstall.sh` (Aufnahmen bleiben erhalten).
 camrec/camera.py     Kameradienst: Zustände, Aufnahme, Wiederverbindung, Vorschau, mDNS-Name
 camrec/alarm.py      Töne, Sprachansagen, aktive Alarme
 camrec/wifi.py       Wechsel auf den Handy-Hotspot
+camrec/claude.py     Claude Code installieren/anmelden/fernsteuern (Tab „Claude“)
 camrec/encoders.py   ffmpeg-Writer, Encoder-Erkennung, Disparitäts-Kodierung, IMU-CSV
 camrec/server.py     HTTP-Server + API (nur Standardbibliothek)
 camrec/web/          Webapp (eine HTML-Datei, keine externen Abhängigkeiten)
@@ -150,4 +166,5 @@ setup.sh             Einrichtung (Pakete, udev, WLAN, polkit, systemd)
 ```
 
 API: `GET /api/status`, `GET /api/color.jpg`, `GET /api/depth.jpg`, `GET /api/recordings`,
-`POST /api/start`, `POST /api/stop`, `POST /api/mark?label=…`, `POST /api/ack`, `POST /api/soundtest`.
+`POST /api/start`, `POST /api/stop`, `POST /api/mark?label=…`, `POST /api/ack`, `POST /api/soundtest`,
+`GET /api/claude`, `POST /api/claude/{install,login,remote,stop,send}` (nur aus dem Hotspot).
