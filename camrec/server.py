@@ -1,0 +1,177 @@
+"""HTTP-Server: Webapp + JSON-API. Nur Python-Standardbibliothek, ein Prozess.
+
+    GET  /                  Webapp
+    GET  /api/status        Zustand, Raten, Akku, Speicher, IMU seit ?imu_since=<t>; ?live=1 schaltet die Kamera ein
+    GET  /api/color.jpg     Vorschau Farbe mit AprilTag-Erkennung (?w=640)
+    GET  /api/depth.jpg     Vorschau Tiefe (320x180, 0-6 m)
+    GET  /api/recordings    letzte Aufnahmen
+    POST /api/start | /api/stop | /api/mark (?label=...)
+"""
+import argparse
+import atexit
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+from .camera import CameraService, CamError, MdnsPublisher, log
+
+WEB = Path(__file__).parent / "web"
+DEFAULT_CONFIG = "/etc/camrec.json"
+
+
+def make_handler(cam, index_html):
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *a):  # kein Zugriffslog (Vorschau = viele Anfragen)
+            pass
+
+        def _send(self, code, body, ctype="application/json"):
+            if isinstance(body, (dict, list)):
+                body = json.dumps(body, ensure_ascii=False).encode()
+            elif isinstance(body, str):
+                body = body.encode()
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            u = urlparse(self.path)
+            q = parse_qs(u.query)
+            try:
+                if u.path in ("/", "/index.html"):
+                    return self._send(200, index_html, "text/html; charset=utf-8")
+                if u.path == "/api/status":
+                    if q.get("live"):
+                        cam.touch()
+                    since = float(q["imu_since"][0]) if q.get("imu_since") else None
+                    return self._send(200, cam.status(since))
+                if u.path == "/api/color.jpg":
+                    cam.touch()
+                    w = min(max(int(q.get("w", ["640"])[0]), 160), 1280)
+                    jpg = cam.color_jpeg(w)
+                    return self._send(200, jpg, "image/jpeg") if jpg else self._send(503, {"error": "kein Bild"})
+                if u.path == "/api/depth.jpg":
+                    cam.touch()
+                    jpg = cam.depth_jpeg()
+                    return self._send(200, jpg, "image/jpeg") if jpg else self._send(503, {"error": "kein Bild"})
+                if u.path == "/api/recordings":
+                    return self._send(200, cam.recordings())
+                if u.path == "/favicon.ico":
+                    return self._send(204, b"", "image/x-icon")
+                self._send(404, {"error": "unbekannt"})
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            except Exception as ex:
+                log("GET", u.path, ex)
+                self._send(500, {"error": str(ex)})
+
+        def do_POST(self):
+            u = urlparse(self.path)
+            q = parse_qs(u.query)
+            n = int(self.headers.get("Content-Length") or 0)
+            if n:
+                self.rfile.read(n)
+            try:
+                if u.path == "/api/start":
+                    cam.start_recording()
+                elif u.path == "/api/stop":
+                    cam.stop_recording("über Webapp gestoppt")
+                elif u.path == "/api/mark":
+                    k = cam.mark(q.get("label", [None])[0])
+                    return self._send(200, {"ok": True, "events": k})
+                else:
+                    return self._send(404, {"error": "unbekannt"})
+                self._send(200, {"ok": True, "status": cam.status()})
+            except CamError as ex:
+                self._send(409, {"error": str(ex)})
+            except Exception as ex:
+                log("POST", u.path, ex)
+                self._send(500, {"error": str(ex)})
+
+    return Handler
+
+
+def keep_awake():
+    """Blockiert Ruhezustand, Leerlauf und Deckel-Schalter, solange der Dienst läuft (Laptop im Rucksack)."""
+    if shutil.which("systemd-inhibit") is None:
+        log("Warnung: systemd-inhibit fehlt – Laptop kann beim Zuklappen einschlafen")
+        return None
+    p = subprocess.Popen(["systemd-inhibit", "--what=sleep:idle:handle-lid-switch", "--who=camrec",
+                          "--why=Helmkamera bereit", "--mode=block", "sleep", "infinity"],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    time.sleep(0.5)
+    if p.poll() is not None:
+        log("Warnung: Ruhezustand konnte nicht blockiert werden:", p.stderr.read().decode().strip())
+        return None
+    atexit.register(p.terminate)
+    log("Ruhezustand und Deckel-Schalter blockiert")
+    return p
+
+
+def load_config(path, args):
+    cfg = {}
+    p = Path(path)
+    if p.exists():
+        cfg = json.loads(p.read_text())
+    for k in ("cam_id", "data_dir", "port"):
+        v = getattr(args, k)
+        if v is not None:
+            cfg[k] = v
+    cfg.setdefault("cam_id", "CAM0")
+    cfg.setdefault("data_dir", str(Path.home() / "camrec_data"))
+    cfg.setdefault("port", 80)
+    cfg["cam_id"] = cfg["cam_id"].upper()
+    return cfg
+
+
+def main():
+    ap = argparse.ArgumentParser(description="RealSense-Helmkamera: Aufnahmedienst mit Webapp")
+    ap.add_argument("--config", default=os.environ.get("CAMREC_CONFIG", DEFAULT_CONFIG))
+    ap.add_argument("--cam-id", dest="cam_id")
+    ap.add_argument("--data-dir", dest="data_dir")
+    ap.add_argument("--port", type=int)
+    ap.add_argument("--no-mdns", action="store_true")
+    ap.add_argument("--allow-sleep", action="store_true", help="Ruhezustand nicht blockieren (zum Testen)")
+    args = ap.parse_args()
+    cfg = load_config(args.config, args)
+    log(f"{cfg['cam_id']}: Daten -> {cfg['data_dir']}, Port {cfg['port']}")
+
+    if not args.allow_sleep:
+        keep_awake()
+    cam = CameraService(cfg)
+    index_html = (WEB / "index.html").read_text().replace("{{CAM_ID}}", cfg["cam_id"])
+    srv = ThreadingHTTPServer(("0.0.0.0", int(cfg["port"])), make_handler(cam, index_html))
+    srv.daemon_threads = True
+    if not args.no_mdns:
+        MdnsPublisher(cfg["cam_id"], int(cfg["port"]))
+
+    def stop(*_):
+        log("Beende ...")
+        threading.Thread(target=srv.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    host = f"{cfg['cam_id'].lower()}.local" + ("" if int(cfg["port"]) == 80 else f":{cfg['port']}")
+    log(f"Webapp: http://{host}")
+    try:
+        srv.serve_forever(poll_interval=0.5)
+    finally:
+        cam.shutdown()
+        log("Beendet")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

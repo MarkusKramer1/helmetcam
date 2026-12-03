@@ -1,0 +1,4 @@
+# Intel RealSense (Vendor 8086, Produkt-IDs 0Bxx): Zugriff ohne root, nötig für pyrealsense2 (libusb-Backend).
+SUBSYSTEMS=="usb", ATTRS{idVendor}=="8086", ATTRS{idProduct}=="0b*", MODE:="0666", GROUP:="plugdev"
+KERNEL=="iio*", ATTRS{idVendor}=="8086", ATTRS{idProduct}=="0b*", MODE:="0666", GROUP:="plugdev"
+SUBSYSTEM=="video4linux", ATTRS{idVendor}=="8086", ATTRS{idProduct}=="0b*", MODE:="0666", GROUP:="plugdev"

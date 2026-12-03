@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111418">
+<title>{{CAM_ID}}</title>
+<style>
+  :root {
+    --bg: #111418; --card: #1b2027; --line: #2a313b; --fg: #e8ecf1; --mute: #8b95a3;
+    --rec: #ff3b30; --ok: #34c759; --warn: #ffcc00; --acc: #0a84ff;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--fg);
+    font: 15px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  body { padding: 12px 12px calc(16px + env(safe-area-inset-bottom)); max-width: 720px; margin: 0 auto; }
+  header { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  h1 { font-size: 22px; margin: 0; letter-spacing: .5px; }
+  .badge { padding: 3px 10px; border-radius: 999px; font-weight: 600; font-size: 13px; background: var(--line); }
+  .badge.recording { background: var(--rec); animation: pulse 1.4s infinite; }
+  .badge.preview { background: #24563a; } .badge.error, .badge.reconnecting { background: #7a5b00; }
+  @keyframes pulse { 50% { opacity: .55; } }
+  .right { margin-left: auto; color: var(--mute); font-size: 13px; text-align: right; }
+  .msg { margin: 10px 0 0; padding: 8px 10px; border-radius: 8px; background: #3a2f00; color: var(--warn); display: none; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px; margin-top: 12px; }
+  .controls { display: grid; grid-template-columns: 2fr 1fr; gap: 10px; }
+  button { font: inherit; font-weight: 700; border: 0; border-radius: 12px; padding: 16px 10px; color: #fff;
+    background: var(--line); -webkit-tap-highlight-color: transparent; }
+  button:active { transform: scale(.98); }
+  button:disabled { opacity: .4; }
+  #btnRec { font-size: 20px; background: var(--ok); }
+  #btnRec.stop { background: var(--rec); }
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 12px; }
+  .stat { background: #141920; border-radius: 8px; padding: 8px; }
+  .stat b { display: block; font-size: 18px; font-variant-numeric: tabular-nums; }
+  .stat span { color: var(--mute); font-size: 12px; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .row h2 { font-size: 15px; margin: 0; color: var(--mute); font-weight: 600; }
+  .imgs { position: relative; margin-top: 8px; }
+  .imgs img { width: 100%; display: block; border-radius: 8px; background: #000; aspect-ratio: 16/10; object-fit: contain; }
+  #depth { position: absolute; right: 6px; bottom: 6px; width: 34%; aspect-ratio: 16/9; border: 1px solid #000a; }
+  img:not([src]) { visibility: hidden; }
+  .imgs { background: #000; border-radius: 8px; }
+  .tags { margin-top: 6px; color: var(--mute); font-size: 13px; min-height: 18px; }
+  .tags b { color: #ffd60a; }
+  canvas { width: 100%; height: 150px; display: block; margin-top: 8px; }
+  .legend { font-size: 12px; color: var(--mute); }
+  .legend i { display: inline-block; width: 10px; height: 3px; margin: 0 3px 3px 8px; vertical-align: middle; }
+  .still { font-weight: 700; }
+  .health { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 12px; font-size: 13px; margin-top: 8px; }
+  .health span { color: var(--mute); }
+  .switch { display: flex; align-items: center; gap: 8px; color: var(--mute); font-size: 13px; }
+  .switch input { width: 20px; height: 20px; }
+  details summary { cursor: pointer; color: var(--mute); font-weight: 600; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 8px; }
+  td { padding: 5px 4px; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+  td:nth-child(n+2) { text-align: right; color: var(--mute); white-space: nowrap; }
+  .off { opacity: .35; }
+</style>
+</head>
+<body>
+<header>
+  <h1>{{CAM_ID}}</h1>
+  <span id="state" class="badge">…</span>
+  <div class="right"><div id="bat">Akku –</div><div id="disk">Speicher –</div></div>
+</header>
+<div id="msg" class="msg"></div>
+
+<div class="card">
+  <div class="controls">
+    <button id="btnRec">● Aufnahme starten</button>
+    <button id="btnMark" disabled>⚑ Marke</button>
+  </div>
+  <div class="stats">
+    <div class="stat"><b id="sTime">–</b><span>Dauer</span></div>
+    <div class="stat"><b id="sSize">–</b><span>Größe</span></div>
+    <div class="stat"><b id="sLeft">–</b><span>Rest (Speicher)</span></div>
+  </div>
+  <div id="last" class="tags"></div>
+</div>
+
+<div class="card">
+  <div class="row"><h2>Kamera</h2>
+    <label class="switch"><input type="checkbox" id="prev" checked> Vorschau</label></div>
+  <div class="imgs" id="imgs">
+    <img id="color" alt="">
+    <img id="depth" alt="">
+  </div>
+  <div class="tags" id="tags">AprilTags: –</div>
+</div>
+
+<div class="card">
+  <div class="row"><h2>IMU</h2><span id="still" class="still">–</span></div>
+  <canvas id="cg"></canvas>
+  <div class="legend">Gyro [rad/s] <i style="background:#ff6b6b"></i>x<i style="background:#51cf66"></i>y<i style="background:#4dabf7"></i>z</div>
+  <canvas id="ca"></canvas>
+  <div class="legend">Beschl. [m/s²] <i style="background:#ff6b6b"></i>x<i style="background:#51cf66"></i>y<i style="background:#4dabf7"></i>z</div>
+  <div class="health">
+    <div><span>Bilder:</span> <b id="hV">–</b></div>
+    <div><span>IMU:</span> <b id="hI">–</b></div>
+    <div><span>Verloren:</span> <b id="hD">–</b></div>
+    <div><span>Encoder:</span> <b id="hE">–</b></div>
+    <div style="grid-column: span 2"><span>Kamera:</span> <b id="hC">–</b></div>
+  </div>
+</div>
+
+<div class="card">
+  <details id="recs"><summary>Aufnahmen</summary><table id="recTable"></table></details>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const STATE_TXT = { idle: "Bereit", starting: "Startet …", preview: "Vorschau", recording: "● AUFNAHME",
+                    reconnecting: "Verbinde neu …", error: "Fehler" };
+let st = null, imuSince = null, preview = true;
+const G = [], A = [];  // [t, x, y, z]
+const WIN = 5;          // s im Plot
+try { preview = localStorage.getItem("preview") !== "0"; } catch (e) {}
+$("prev").checked = preview;
+$("prev").onchange = () => { preview = $("prev").checked; try { localStorage.setItem("preview", preview ? "1" : "0"); } catch (e) {}
+                             $("imgs").classList.toggle("off", !preview); if (preview) imgLoops(); };
+$("imgs").classList.toggle("off", !preview);
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const visible = () => document.visibilityState === "visible";
+const fmtT = s => { s = Math.floor(s); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = s % 60;
+                    return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0"); };
+const fmtMB = mb => mb >= 1000 ? (mb / 1000).toFixed(2) + " GB" : Math.round(mb) + " MB";
+
+async function api(path, opt) {
+  const r = await fetch(path, Object.assign({ cache: "no-store" }, opt || {}));
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+
+function showMsg(t) { $("msg").textContent = t || ""; $("msg").style.display = t ? "block" : "none"; }
+
+function render() {
+  const s = st; if (!s) return;
+  const b = $("state"); b.textContent = STATE_TXT[s.state] || s.state; b.className = "badge " + s.state;
+  const rec = s.state === "recording" || s.state === "reconnecting";
+  $("btnRec").textContent = rec ? "■ Aufnahme stoppen" : "● Aufnahme starten";
+  $("btnRec").classList.toggle("stop", rec);
+  $("btnMark").disabled = !s.recording;
+  showMsg(s.message);
+  if (s.battery) $("bat").textContent = "Akku " + s.battery.percent + " %" + (s.battery.status === "Charging" ? " ⚡" : "");
+  $("disk").textContent = s.disk_free_gb + " GB frei";
+  const r = s.recording;
+  $("sTime").textContent = r ? fmtT(r.elapsed_s) : "–";
+  $("sSize").textContent = r ? fmtMB(r.size_mb) : "–";
+  $("sLeft").textContent = r && r.remaining_min != null ? (r.remaining_min >= 60 ? Math.floor(r.remaining_min / 60) + " h " + (r.remaining_min % 60) + " min" : r.remaining_min + " min") : "–";
+  if (r) $("last").textContent = r.name + (r.part > 1 ? " (Teil " + r.part + ")" : "") + (r.rate_mb_s ? " · " + r.rate_mb_s + " MB/s" : "") + (r.events ? " · " + r.events + " Marken" : "");
+  else if (s.last_result) { const l = s.last_result; $("last").textContent = "Zuletzt: " + l.name + " · " + fmtT(l.duration_s) + " · " + fmtMB(l.size_bytes / 1e6) + " · " + l.reason; }
+  else $("last").textContent = "";
+  $("tags").innerHTML = s.tags && s.tags.length
+    ? "AprilTags: " + s.tags.map(t => "<b>ID " + t.id + "</b> " + (t.dist_m != null ? t.dist_m.toFixed(2) + " m" : "")).join(" · ")
+    : "AprilTags: keine";
+  $("hV").textContent = s.rates.video.toFixed(1) + " fps";
+  $("hI").textContent = Math.round(s.rates.accel) + " / " + Math.round(s.rates.gyro) + " Hz";
+  $("hD").textContent = s.dropped;
+  $("hE").textContent = s.encoder + (r && r.encoder_dropped ? " (" + r.encoder_dropped + " verworfen)" : "");
+  $("hC").textContent = s.camera && s.camera.name ? s.camera.name + " · USB " + s.camera.usb_type_descriptor + " · SN " + s.camera.serial_number : "–";
+}
+
+function addImu(list, buf) {
+  for (const s of list) buf.push(s);
+  const tEnd = buf.length ? buf[buf.length - 1][0] : 0;
+  while (buf.length && buf[0][0] < tEnd - WIN) buf.shift();
+}
+
+function plot(cv, buf, fixed) {
+  const dpr = window.devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
+  if (cv.width !== w * dpr) { cv.width = w * dpr; cv.height = h * dpr; }
+  const c = cv.getContext("2d"); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, w, h);
+  c.strokeStyle = "#2a313b"; c.lineWidth = 1; c.beginPath(); c.moveTo(0, h / 2); c.lineTo(w, h / 2); c.stroke();
+  if (buf.length < 2) return;
+  let m = fixed; for (const s of buf) for (let k = 1; k < 4; k++) m = Math.max(m, Math.abs(s[k]));
+  const t1 = buf[buf.length - 1][0], t0 = t1 - WIN;
+  ["#ff6b6b", "#51cf66", "#4dabf7"].forEach((col, k) => {
+    c.strokeStyle = col; c.lineWidth = 1.5; c.beginPath();
+    buf.forEach((s, i) => { const x = (s[0] - t0) / WIN * w, y = h / 2 - s[k + 1] / m * (h / 2 - 4);
+                            i ? c.lineTo(x, y) : c.moveTo(x, y); });
+    c.stroke();
+  });
+  c.fillStyle = "#8b95a3"; c.font = "11px sans-serif"; c.fillText("±" + m.toFixed(1), 4, 12);
+}
+
+async function pollStatus() {
+  for (;;) {
+    if (!visible()) { await sleep(500); continue; }
+    try {
+      const q = "/api/status?" + (preview ? "live=1&" : "") + (imuSince != null ? "imu_since=" + imuSince : "");
+      st = await api(q);
+      addImu(st.imu.gyro, G); addImu(st.imu.accel, A);
+      const last = st.imu.gyro.length ? st.imu.gyro[st.imu.gyro.length - 1][0] : null;
+      if (last != null) imuSince = Math.max(last, st.imu.accel.length ? st.imu.accel[st.imu.accel.length - 1][0] : 0);
+      render();
+      plot($("cg"), G, 0.5); plot($("ca"), A, 2);
+      const g = G.slice(-25); const n = g.length ? g.reduce((a, s) => a + Math.hypot(s[1], s[2], s[3]), 0) / g.length : null;
+      $("still").textContent = n == null ? "–" : n < 0.05 ? "RUHIG" : "Bewegung";
+      $("still").style.color = n == null ? "" : n < 0.05 ? "var(--ok)" : "var(--warn)";
+    } catch (e) {
+      $("state").textContent = "keine Verbindung"; $("state").className = "badge error";
+    }
+    await sleep(500);
+  }
+}
+
+let loopsRunning = false;
+async function imgLoop(img, path, period) {
+  let url = null;
+  while (preview) {
+    if (!visible() || !st || !(st.state === "preview" || st.state === "recording")) { await sleep(400); continue; }
+    const t = performance.now();
+    try {
+      const r = await fetch(path + (path.includes("?") ? "&" : "?") + "t=" + Date.now(), { cache: "no-store" });
+      if (r.ok) { const u = URL.createObjectURL(await r.blob()); img.src = u; if (url) URL.revokeObjectURL(url); url = u; }
+    } catch (e) {}
+    await sleep(Math.max(50, period - (performance.now() - t)));
+  }
+}
+function imgLoops() {
+  if (loopsRunning) return; loopsRunning = true;
+  const w = Math.min(1280, Math.round($("color").clientWidth * (window.devicePixelRatio || 1) / 160) * 160 || 640);
+  Promise.all([imgLoop($("color"), "/api/color.jpg?w=" + w, 200), imgLoop($("depth"), "/api/depth.jpg", 500)])
+    .then(() => { loopsRunning = false; });
+}
+
+$("btnRec").onclick = async () => {
+  const rec = st && (st.state === "recording" || st.state === "reconnecting");
+  if (rec && !confirm("Aufnahme wirklich stoppen?")) return;
+  $("btnRec").disabled = true;
+  try { const j = await api(rec ? "/api/stop" : "/api/start", { method: "POST" }); st = Object.assign(st || {}, j.status); render(); }
+  catch (e) { alert(e.message); }
+  $("btnRec").disabled = false;
+};
+$("btnMark").onclick = async () => {
+  try { const j = await api("/api/mark", { method: "POST" }); $("btnMark").textContent = "⚑ Marke " + j.events;
+        setTimeout(() => $("btnMark").textContent = "⚑ Marke", 1500); if (navigator.vibrate) navigator.vibrate(60); }
+  catch (e) { alert(e.message); }
+};
+$("recs").ontoggle = async () => {
+  if (!$("recs").open) return;
+  try {
+    const l = await api("/api/recordings");
+    $("recTable").innerHTML = l.length ? l.map(r => "<tr><td>" + r.name + "</td><td>" + (r.duration_s != null ? fmtT(r.duration_s) : "") +
+      "</td><td>" + fmtMB(r.size_mb) + "</td></tr>").join("") : "<tr><td>keine</td></tr>";
+  } catch (e) {}
+};
+document.addEventListener("visibilitychange", () => { if (visible() && preview) imgLoops(); });
+
+pollStatus();
+if (preview) imgLoops();
+</script>
+</body>
+</html>

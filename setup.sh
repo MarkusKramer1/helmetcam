@@ -1,0 +1,183 @@
+#!/usr/bin/env bash
+# Richtet einen Laptop als Helmkamera ein:  ./setup.sh CAM3
+#
+#  - Pakete (ffmpeg, avahi, Video-Treiber passend zur GPU), Python-Umgebung (.venv)
+#  - Kamerazugriff ohne root (udev)
+#  - WLAN: verbindet sich automatisch mit dem Handy-Hotspot "CAM3" (Passwort "CAM3CAM3")
+#  - Dienst "camrec": startet beim Booten, Webapp unter http://cam3.local, blockiert Ruhezustand/Deckel
+#
+# Erneut ausführbar (z. B. mit anderer ID). Als normaler Benutzer starten, nicht mit sudo.
+# Optionen per Umgebungsvariable: PSK=<passwort> PORT=<port> DATA_DIR=<ordner> LID_IGNORE=1
+set -euo pipefail
+
+ID="${1:-}"
+ID="${ID^^}"
+if [[ ! "$ID" =~ ^CAM[0-9]+$ ]]; then
+  echo "Aufruf: ./setup.sh CAM1   (CAM1 ... CAM5)"
+  exit 1
+fi
+if [[ $EUID -eq 0 ]]; then
+  echo "Bitte als normaler Benutzer ausführen (ohne sudo) – sudo wird bei Bedarf selbst aufgerufen."
+  exit 1
+fi
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+USER_NAME="$(id -un)"
+DATA_DIR="${DATA_DIR:-$HOME/camrec_data}"
+PSK="${PSK:-${ID}${ID}}"          # WPA2 verlangt mindestens 8 Zeichen
+PORT="${PORT:-80}"
+NAME="$(echo "$ID" | tr '[:upper:]' '[:lower:]')"
+
+if (( ${#PSK} < 8 )); then echo "Passwort muss mindestens 8 Zeichen haben (WPA2)."; exit 1; fi
+
+step() { echo; echo "==> $*"; }
+sudo -v   # Passwort einmal am Anfang abfragen
+
+# ---------------------------------------------------------------------------------------------------
+step "1/7 Pakete installieren"
+sudo apt-get update -qq
+PKGS=(ffmpeg python3-venv python3-pip avahi-daemon avahi-utils network-manager curl vainfo pciutils)
+GPUS="$(lspci -nn 2>/dev/null | grep -Ei 'vga|3d|display' || true)"
+if grep -q '\[8086:' <<<"$GPUS"; then
+  # non-free-Treiber kann HEVC kodieren; liegt in multiverse, sonst freie Variante
+  if apt-cache show intel-media-va-driver-non-free >/dev/null 2>&1; then
+    PKGS+=(intel-media-va-driver-non-free)
+  else
+    PKGS+=(intel-media-va-driver)
+  fi
+  PKGS+=(i965-va-driver)
+fi
+if grep -q '\[1002:' <<<"$GPUS"; then PKGS+=(mesa-va-drivers); fi
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${PKGS[@]}" >/dev/null
+echo "GPU(s):"; sed 's/^/   /' <<<"$GPUS"
+
+# ---------------------------------------------------------------------------------------------------
+step "2/7 Python-Umgebung ($REPO/.venv)"
+python3 -m venv "$REPO/.venv"
+"$REPO/.venv/bin/pip" install -q --upgrade pip
+"$REPO/.venv/bin/pip" install -q -r "$REPO/requirements.txt"
+"$REPO/.venv/bin/python" -c "import pyrealsense2, cv2, numpy; print('   pyrealsense2', pyrealsense2.__version__, '| OpenCV', cv2.__version__)"
+
+# ---------------------------------------------------------------------------------------------------
+step "3/7 Kamerazugriff (udev)"
+sudo install -m 644 "$REPO/system/99-realsense-libusb.rules" /etc/udev/rules.d/
+sudo udevadm control --reload-rules
+sudo udevadm trigger --subsystem-match=usb || true
+
+# ---------------------------------------------------------------------------------------------------
+step "4/7 WLAN: Handy-Hotspot \"$ID\""
+# alte camrec-Verbindungen (z. B. andere ID) entfernen
+while read -r con; do
+  [[ -n "$con" ]] && sudo nmcli connection delete "$con" >/dev/null
+done < <(nmcli -t -f NAME connection show | grep '^camrec-' || true)
+sudo nmcli connection add type wifi con-name "camrec-$ID" ssid "$ID" \
+  wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$PSK" \
+  connection.autoconnect yes connection.autoconnect-priority 100 connection.autoconnect-retries 0 \
+  802-11-wireless.powersave 2 >/dev/null
+echo "   Verbindung camrec-$ID angelegt (SSID $ID, Passwort $PSK, Vorrang vor anderen WLANs)"
+
+# ---------------------------------------------------------------------------------------------------
+step "5/7 Konfiguration (/etc/camrec.json)"
+mkdir -p "$DATA_DIR"
+sudo tee /etc/camrec.json >/dev/null <<EOF
+{
+  "cam_id": "$ID",
+  "data_dir": "$DATA_DIR",
+  "port": $PORT,
+  "fps": 15,
+  "min_free_gb": 5,
+  "color_quality": 22,
+  "marker_size_m": 0.16
+}
+EOF
+cat /etc/camrec.json | sed 's/^/   /'
+
+# ---------------------------------------------------------------------------------------------------
+step "6/7 Ruhezustand: Erlaubnis für den Dienst (polkit)"
+# Ein Dienst ohne Anmeldesitzung darf den Deckel-Schalter sonst nicht blockieren.
+if [[ -d /etc/polkit-1/rules.d ]]; then
+  sudo tee /etc/polkit-1/rules.d/50-camrec.rules >/dev/null <<EOF
+// camrec: Helmkamera-Dienst darf Ruhezustand/Deckel-Schalter blockieren
+polkit.addRule(function(action, subject) {
+  if (action.id.indexOf("org.freedesktop.login1.inhibit-") == 0 && subject.user == "$USER_NAME") {
+    return polkit.Result.YES;
+  }
+});
+EOF
+fi
+if [[ -d /etc/polkit-1/localauthority ]]; then   # ältere polkit-Versionen (Ubuntu 22.04)
+  sudo mkdir -p /etc/polkit-1/localauthority/50-local.d
+  sudo tee /etc/polkit-1/localauthority/50-local.d/50-camrec.pkla >/dev/null <<EOF
+[camrec inhibit]
+Identity=unix-user:$USER_NAME
+Action=org.freedesktop.login1.inhibit-*
+ResultAny=yes
+ResultInactive=yes
+ResultActive=yes
+EOF
+fi
+if [[ "${LID_IGNORE:-0}" == "1" ]]; then
+  sudo mkdir -p /etc/systemd/logind.conf.d
+  printf '[Login]\nHandleLidSwitch=ignore\nHandleLidSwitchExternalPower=ignore\nHandleLidSwitchDocked=ignore\n' |
+    sudo tee /etc/systemd/logind.conf.d/50-camrec.conf >/dev/null
+  echo "   Deckel-Schalter dauerhaft ignoriert (LID_IGNORE=1) – wird nach Neustart aktiv"
+fi
+if systemctl is-active --quiet ufw 2>/dev/null && sudo ufw status | grep -q "Status: active"; then
+  sudo ufw allow "$PORT/tcp" >/dev/null && sudo ufw allow 5353/udp >/dev/null
+  echo "   Firewall: Port $PORT/tcp und mDNS freigegeben"
+fi
+
+# ---------------------------------------------------------------------------------------------------
+step "7/7 Dienst camrec"
+GROUPS_OK=""
+for g in video render plugdev; do getent group "$g" >/dev/null && GROUPS_OK+="$g "; done
+sudo tee /etc/systemd/system/camrec.service >/dev/null <<EOF
+[Unit]
+Description=RealSense-Helmkamera $ID (Webapp http://$NAME.local)
+After=network-online.target avahi-daemon.service
+Wants=network-online.target avahi-daemon.service
+
+[Service]
+User=$USER_NAME
+WorkingDirectory=$REPO
+Environment=PYTHONUNBUFFERED=1
+ExecStart=$REPO/.venv/bin/python -m camrec --config /etc/camrec.json
+SupplementaryGroups=$GROUPS_OK
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+# nur der Python-Prozess bekommt SIGTERM und schließt die Videodateien selbst sauber ab
+KillMode=mixed
+TimeoutStopSec=90
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+sudo ln -sf "$REPO/tools/camrec" /usr/local/bin/camrec
+sudo systemctl daemon-reload
+sudo systemctl enable camrec >/dev/null 2>&1
+sudo systemctl restart camrec
+
+echo -n "   warte auf Webapp "
+for _ in $(seq 40); do
+  if curl -s -o /dev/null "http://localhost:$PORT/api/status"; then echo " ok"; break; fi
+  echo -n "."; sleep 1
+done
+if systemd-inhibit --list --no-pager 2>/dev/null | grep -q camrec; then
+  echo "   Ruhezustand/Deckel blockiert: ok"
+else
+  echo "   WARNUNG: Ruhezustand wird nicht blockiert (siehe: journalctl -u camrec)."
+  echo "            Abhilfe: LID_IGNORE=1 ./setup.sh $ID  (Deckel-Schalter dauerhaft ignorieren)"
+fi
+
+cat <<EOF
+
+Fertig – $ID ist eingerichtet.
+
+  Handy-Hotspot:  Name "$ID", Passwort "$PSK"
+  Webapp:         http://$NAME.local$( [[ "$PORT" == 80 ]] || echo ":$PORT" )
+  Aufnahmen:      $DATA_DIR
+  Befehle:        camrec status | start | stop | log | update
+
+Der Dienst startet automatisch beim Booten. Laptop zuklappen, in den Rucksack, im Handy die Webapp öffnen.
+EOF

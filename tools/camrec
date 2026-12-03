@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Kommandozeile für den Helmkamera-Dienst.
+#   camrec status          Zustand (JSON)
+#   camrec start | stop    Aufnahme starten/stoppen
+#   camrec mark [text]     Zeitmarke setzen
+#   camrec list            letzte Aufnahmen
+#   camrec log             Dienst-Log live
+#   camrec restart         Dienst neu starten
+#   camrec update          git pull + Abhängigkeiten + Neustart
+#   camrec check <ordner>  Aufnahme prüfen (Bilder, Lücken, IMU, Tiefe)
+set -euo pipefail
+REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+CONF="${CAMREC_CONFIG:-/etc/camrec.json}"
+PORT="$(python3 -c "import json;print(json.load(open('$CONF')).get('port',80))" 2>/dev/null || echo 80)"
+URL="http://localhost:$PORT"
+
+pretty() { python3 -c "import sys,json; d=json.load(sys.stdin); d.pop('imu',None); print(json.dumps(d,indent=2,ensure_ascii=False))"; }
+
+case "${1:-status}" in
+  status)  curl -fsS "$URL/api/status" | pretty ;;
+  start)   curl -fsS -X POST "$URL/api/start" | pretty ;;
+  stop)    curl -fsS -X POST "$URL/api/stop" | pretty ;;
+  mark)    curl -fsS -X POST "$URL/api/mark?label=$(python3 -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1]))" "${2:-}")"; echo ;;
+  list)    curl -fsS "$URL/api/recordings" | python3 -c "import sys,json; [print(f\"{r['name']:32s} {r.get('duration_s','?'):>8} s {r['size_mb']:>9} MB\") for r in json.load(sys.stdin)]" ;;
+  log)     journalctl -u camrec -f -n 50 ;;
+  restart) sudo systemctl restart camrec ;;
+  update)  git -C "$REPO" pull --ff-only
+           "$REPO/.venv/bin/pip" install -q -r "$REPO/requirements.txt"
+           sudo systemctl restart camrec && echo "aktualisiert und neu gestartet" ;;
+  check)   shift; "$REPO/.venv/bin/python" "$REPO/tools/check_recording.py" "$@" ;;
+  *)       sed -n '2,11p' "$0"; exit 1 ;;
+esac

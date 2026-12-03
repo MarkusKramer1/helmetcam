@@ -1,0 +1,124 @@
+# helmetcam – RealSense-Helmkamera mit Handy-Steuerung
+
+Aufnahme einer Intel RealSense D455 (Farbe 1280×800, Tiefe 1280×720, IMU) von einem Laptop im Rucksack,
+gesteuert über eine Webapp im Handy-Browser. Fünf Setups: **CAM1 … CAM5**.
+
+```
+ Kamera (Helm) ──USB 3──> Laptop (Rucksack, zugeklappt) ──WLAN──> Handy-Hotspot "CAM3"
+                                                                      │
+                                              Browser: http://cam3.local
+```
+
+- **Vorschau** mit AprilTag-Erkennung (36h11, Abstand), Tiefenbild, IMU-Verlauf, Aufnahmestatus
+- **Start / Stopp / Zeitmarke** per Knopf, Restzeit nach freiem Speicher, Akkustand
+- **Effizient**: Farbe als HEVC über die GPU (VAAPI/NVENC, sonst x264), Tiefe verlustfrei als Disparität
+  (FFV1) → ca. **3–4 MB/s, ~12–15 GB pro Stunde** statt ~110 GB roh. Kamera aus, solange niemand
+  zuschaut und nicht aufgenommen wird.
+- **Robust**: läuft als Systemdienst ab dem Booten, blockiert Ruhezustand und Deckel-Schalter, verbindet sich
+  nach einem Wackelkontakt am Kamerakabel selbst neu und nimmt als `…_teil2` weiter auf, stoppt
+  rechtzeitig bevor der Speicher voll ist.
+
+## Einrichtung (einmal pro Laptop, ~5 min)
+
+Voraussetzung: Ubuntu 22.04/24.04, Internet, sudo-Rechte.
+
+```bash
+git clone git@github.com:MarkusKramer1/helmetcam.git ~/helmetcam
+cd ~/helmetcam
+./setup.sh CAM3
+```
+
+`setup.sh` installiert Pakete und Python-Umgebung, richtet den Kamerazugriff ein, legt die WLAN-Verbindung zum
+Hotspot **CAM3** (Passwort **CAM3CAM3**) an und startet den Dienst `camrec`. Erneut ausführen ist unbedenklich,
+z. B. um einem Laptop eine andere ID zu geben.
+
+| ID   | Hotspot-Name | Passwort   | Webapp              |
+|------|--------------|------------|---------------------|
+| CAM1 | `CAM1`       | `CAM1CAM1` | http://cam1.local   |
+| CAM2 | `CAM2`       | `CAM2CAM2` | http://cam2.local   |
+| CAM3 | `CAM3`       | `CAM3CAM3` | http://cam3.local   |
+| CAM4 | `CAM4`       | `CAM4CAM4` | http://cam4.local   |
+| CAM5 | `CAM5`       | `CAM5CAM5` | http://cam5.local   |
+
+(WLAN-Passwörter brauchen mindestens 8 Zeichen, daher die doppelte ID.)
+
+Optionen: `PSK=anderesPasswort ./setup.sh CAM3`, `PORT=8080 …`, `DATA_DIR=/media/ssd/camrec …`,
+`LID_IGNORE=1 …` (Deckel-Schalter dauerhaft ignorieren, falls das Blockieren nicht klappt).
+
+## Im Feld
+
+1. **Handy-Hotspot einschalten**: Name `CAM3`, Passwort `CAM3CAM3`.
+   iPhone: Einstellungen → Allgemein → Info → Name = `CAM3`; beim Hotspot „Kompatibilität maximieren“ an.
+2. **Kamera** per USB-3-Kabel anstecken (blauer Port / SS-Symbol), Laptop einschalten bzw. aufwecken,
+   zuklappen, in den Rucksack. Der Laptop verbindet sich von selbst.
+3. Im Handy-Browser **`cam3.local`** öffnen → Vorschau prüfen (AprilTag, Tiefe, IMU) → **Aufnahme starten**.
+4. Unterwegs: **⚑ Marke** setzt eine Zeitmarke. Die Seite darf geschlossen werden, die Aufnahme läuft weiter.
+5. **Aufnahme stoppen** in der Webapp. Daten liegen in `~/camrec_data/CAM3_<datum>_<zeit>/`.
+
+Startet man eine Aufnahme ohne Handy: `camrec start` / `camrec stop` im Terminal.
+
+**Android:** Nicht jeder Android-Browser kann `.local`-Adressen auflösen. Falls `cam3.local` nicht lädt:
+die IP des Laptops nehmen (Hotspot-Einstellungen → verbundene Geräte, oder am Laptop `hostname -I`),
+alternativ Firefox oder eine mDNS-/Bonjour-Browser-App. Auf dem iPhone funktioniert `cam3.local` direkt.
+
+## Daten
+
+```
+CAM3_20261203_101500/
+  color.mkv  color.csv     Farbe 1280×800 @15 fps (HEVC/H.264), Zeile i der CSV = Bild i
+  depth.mkv  depth.csv     Tiefe 1280×720 @15 fps, verlustfrei (FFV1), als Disparitätscode gespeichert
+  imu_accel.csv            t_s,x,y,z  [m/s²]   ~250 Hz
+  imu_gyro.csv             t_s,x,y,z  [rad/s]  ~200 Hz
+  events.csv               Zeitmarken
+  meta.json                Gerät, Intrinsik, Extrinsik, Kodierung, Zusammenfassung
+```
+
+Alle Zeitstempel `t_s` sind globale Gerätezeit in Sekunden (gemeinsame Uhr für Farbe, Tiefe, IMU).
+Die Tiefe wird beim Lesen exakt in mm zurückgerechnet (`Z = round(k / code)`, `k` in `meta.json`);
+das wird beim Aufnehmen für jedes Bild geprüft (`summary.depth_roundtrip_check`).
+
+```python
+from camrec.reader import Recording
+r = Recording("~/camrec_data/CAM3_20261203_101500")
+for t, bgr in r.images("color", step=5): ...
+for t, z_mm in r.images("depth"): ...
+t, gyro = r.imu("gyro")
+```
+
+Prüfen: `camrec check ~/camrec_data/CAM3_20261203_101500`
+Kopieren: `rsync -a --info=progress2 cam3-laptop:camrec_data/ /ziel/`
+
+## Befehle
+
+```
+camrec status | start | stop | mark [text] | list | log | restart | update | check <ordner>
+```
+
+`camrec update` = `git pull` + Abhängigkeiten + Neustart des Dienstes.
+
+## Fehlerbehebung
+
+| Problem | Lösung |
+|---|---|
+| Webapp: „Kamera hängt an USB 2.x“ | USB-3-Kabel/Port verwenden; 1280×720-Tiefe + Farbe passen nicht durch USB 2 |
+| „Keine RealSense-Kamera gefunden“ | Kabel prüfen; `lsusb \| grep 8086:0b` |
+| `cam3.local` lädt nicht | Laptop im Hotspot? (`nmcli -t -f NAME,DEVICE c show --active`), Android siehe oben |
+| Laptop schläft im Rucksack ein | `systemd-inhibit --list \| grep camrec` muss eine Zeile zeigen; sonst `LID_IGNORE=1 ./setup.sh CAM3` |
+| Log ansehen | `camrec log` bzw. `journalctl -u camrec` |
+
+Entfernen: `./uninstall.sh` (Aufnahmen bleiben erhalten).
+
+## Aufbau
+
+```
+camrec/camera.py     Kameradienst: Zustände, Aufnahme, Wiederverbindung, Vorschau, mDNS-Name
+camrec/encoders.py   ffmpeg-Writer, Encoder-Erkennung, Disparitäts-Kodierung, IMU-CSV
+camrec/server.py     HTTP-Server + API (nur Standardbibliothek)
+camrec/web/          Webapp (eine HTML-Datei, keine externen Abhängigkeiten)
+camrec/reader.py     Aufnahmen lesen
+tools/               camrec-CLI, check_recording.py
+setup.sh             Einrichtung (Pakete, udev, WLAN, polkit, systemd)
+```
+
+API: `GET /api/status`, `GET /api/color.jpg`, `GET /api/depth.jpg`, `GET /api/recordings`,
+`POST /api/start`, `POST /api/stop`, `POST /api/mark?label=…`.
