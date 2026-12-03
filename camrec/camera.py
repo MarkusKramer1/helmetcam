@@ -714,6 +714,7 @@ class CameraService:
             "disk_free_gb": round(du.free / 1e9, 1), "battery": battery(),
             "time": time.time(), "last_result": self.last_result,
             "alarms": self.alarms.list(), "sound": self.alarms.speaker.state,
+            "camera_usb_mbps": usb_camera(),  # steckt die Kamera? (auch wenn sie im Leerlauf aus ist)
         }
         if rec is not None:
             el = time.monotonic() - rec["mono0"]

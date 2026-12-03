@@ -1,16 +1,8 @@
-"""Claude Code auf dem Laptop – vom Handy aus einrichten und fernsteuern.
+"""Claude Code auf dem Laptop einrichten (Tab "Claude" der Webapp): Anmeldung vom Handy aus.
 
-Ablauf im Tab "Claude" der Webapp:
-  1. installieren   offizielles Installationsskript (https://claude.ai/install.sh) als dieser Benutzer
-  2. anmelden       `claude auth login`: Link auf dem Handy öffnen, Code zurück in die Webapp kopieren
-  3. Fernsteuerung  `claude remote-control` im Repo-Ordner -> Sitzung erscheint in der Claude-App / claude.ai/code
-
-Jeder Schritt läuft in einem Pseudo-Terminal; die Ausgabe (ohne Steuerzeichen) und erkannte Links gehen an die
-Webapp, Eingaben (Code, Antwort auf Rückfragen) kommen von dort. Rückfragen wie "Trust this folder? [y/N]"
-beantwortet der Nutzer selbst in der Webapp.
-
-Läuft die Fernsteuerung, wird sie nach einem Neustart des Dienstes (z. B. nachdem Claude selbst etwas repariert
-und `camrec restart` ausgeführt hat) mit --continue fortgesetzt: gleiche Sitzung in der App.
+Claude Code bringt das Claude Agent SDK (requirements.txt) schon mit; eine eigene Installation ist nur nötig,
+falls das fehlt. `claude auth login` läuft in einem Pseudo-Terminal: Der Link geht an die Webapp, der Code von
+der Anmeldeseite kommt von dort zurück. Der eigentliche Chat steckt in camrec/chat.py.
 """
 import fcntl
 import glob
@@ -59,7 +51,13 @@ def _version_of(path):
 def find_claude():
     """Neueste installierte Claude-Code-Version (alte npm-Installationen kennen z. B. `auth status` nicht)."""
     home = Path.home()
-    cands = [shutil.which("claude"), str(home / ".local/bin/claude"), str(home / ".claude/local/claude"),
+    bundled = None
+    try:
+        import claude_agent_sdk
+        bundled = str(Path(claude_agent_sdk.__file__).parent / "_bundled/claude")
+    except ImportError:
+        pass
+    cands = [shutil.which("claude"), str(home / ".local/bin/claude"), str(home / ".claude/local/claude"), bundled,
              *glob.glob(str(home / ".nvm/versions/node/*/bin/claude")), "/usr/local/bin/claude", "/usr/bin/claude"]
     found = {}
     for c in cands:
@@ -70,9 +68,8 @@ def find_claude():
 
 
 class ClaudeManager:
-    def __init__(self, cam_id, state_dir):
+    def __init__(self, cam_id):
         self.cam_id = cam_id
-        self.state_file = Path(state_dir) / ".claude_remote"   # vorhanden = Fernsteuerung soll laufen
         self.lock = threading.Lock()
         self.job = None            # {"kind", "pid", "fd", "started", "exit"}
         self.out = deque(maxlen=400)   # Zeilen ohne Steuerzeichen
@@ -80,8 +77,6 @@ class ClaudeManager:
         self.urls = []             # erkannte Links (neueste zuletzt)
         self._auth = (0.0, None)
         self._version = (0.0, None)
-        if self.state_file.exists():
-            threading.Thread(target=self._autostart, daemon=True).start()
 
     # ------------------------------------------------------------------ Hilfen
     def _env(self, claude=None):
@@ -91,8 +86,7 @@ class ClaudeManager:
         home = str(Path.home())
         extra = [f"{home}/.local/bin"] + ([os.path.dirname(claude)] if claude else [])
         env.update(HOME=home, TERM="xterm-256color", LANG=env.get("LANG", "C.UTF-8"), BROWSER="/bin/false",
-                   PATH=":".join(extra + [env.get("PATH", "/usr/local/bin:/usr/bin:/bin")]),
-                   CLAUDE_REMOTE_CONTROL_SESSION_NAME_PREFIX=self.cam_id)
+                   PATH=":".join(extra + [env.get("PATH", "/usr/local/bin:/usr/bin:/bin")]))
         return env
 
     def auth(self, max_age=10):
@@ -198,24 +192,7 @@ class ClaudeManager:
             raise RuntimeError("Claude Code ist noch nicht installiert")
         self._spawn("login", [c, "auth", "login"], str(REPO))
 
-    def remote(self, resume=False):
-        c = find_claude()
-        if not c:
-            raise RuntimeError("Claude Code ist noch nicht installiert")
-        argv = [c, "remote-control", "--name", f"{self.cam_id} Helmkamera"]
-        if resume:
-            argv.append("--continue")
-        self._spawn("remote", argv, str(REPO))
-        try:
-            self.state_file.write_text(str(time.time()))
-        except OSError:
-            pass
-
     def stop(self):
-        try:
-            self.state_file.unlink(missing_ok=True)
-        except OSError:
-            pass
         j = self.job
         if j is None or j["exit"] is not None:
             return
@@ -236,21 +213,6 @@ class ClaudeManager:
             raise RuntimeError("Kein laufender Vorgang")
         os.write(j["fd"], text.encode() + (b"\r" if enter else b""))
 
-    def _autostart(self):
-        """Nach einem Neustart des Dienstes die Fernsteuerung in derselben Sitzung fortsetzen."""
-        time.sleep(5)
-        a = self.auth(0)
-        if not (a and a.get("loggedIn")):
-            log("Claude: Fernsteuerung nicht fortgesetzt (nicht angemeldet)")
-            return
-        try:
-            self.remote(resume=True)
-            time.sleep(15)
-            if self.job and self.job["exit"] not in (None, 0):  # --continue fand nichts -> neue Sitzung
-                self.remote()
-        except Exception as ex:
-            log("Claude: Fernsteuerung nicht fortgesetzt:", ex)
-
     # ------------------------------------------------------------------ Status für die Webapp
     def status(self):
         a = self.auth()
@@ -266,7 +228,6 @@ class ClaudeManager:
         elif re.search(r"(?i)paste code[^\n]*>\s*$", tail):
             prompt = {"type": "code", "text": "Code von der Anmeldeseite einfügen"}
         login_url = next((u for u in reversed(self.urls) if "oauth" in u or "/login" in u), None)
-        session_url = next((u for u in reversed(self.urls) if "claude.ai/code" in u or "/session" in u), None)
         return {
             "installed": find_claude() is not None,
             "version": self.version(),
@@ -275,17 +236,15 @@ class ClaudeManager:
             "plan": (a or {}).get("subscriptionType"),
             "job": None if j is None else {"kind": j["kind"], "running": j["exit"] is None, "exit": j["exit"],
                                            "started": j["started"]},
-            "remote_wanted": self.state_file.exists(),
             "output": lines,
             "urls": self.urls,
             "login_url": login_url if j and j["kind"] == "login" else None,
-            "session_url": session_url if j and j["kind"] == "remote" else None,
             "prompt": prompt if self.running() else None,
             "install_cmd": INSTALL_CMD,
         }
 
     def shutdown(self):
-        """Dienst endet: Prozess beenden, Wunsch "Fernsteuerung läuft" bleibt für den Neustart erhalten."""
+        """Dienst endet: laufenden Vorgang (Installation/Anmeldung) beenden."""
         j = self.job
         if j is not None and j["exit"] is None:
             try:

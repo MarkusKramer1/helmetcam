@@ -25,12 +25,13 @@ from .camera import CameraService, CamError, MdnsPublisher, log, web_name
 from .wifi import HotspotWatcher
 from .alarm import Alarms, Speaker
 from .claude import ClaudeManager
+from .chat import ClaudeChat
 
 WEB = Path(__file__).parent / "web"
 DEFAULT_CONFIG = "/etc/camrec.json"
 
 
-def make_handler(cam, alarms, claude, claude_allowed, index_html):
+def make_handler(cam, alarms, claude, chat, claude_allowed, index_html):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -75,6 +76,10 @@ def make_handler(cam, alarms, claude, claude_allowed, index_html):
                     if not claude_allowed(self.client_address[0]):
                         return self._send(403, {"error": "Claude nur aus dem Handy-Hotspot erreichbar"})
                     return self._send(200, claude.status())
+                if u.path == "/api/claude/chat":
+                    if not claude_allowed(self.client_address[0]):
+                        return self._send(403, {"error": "Claude nur aus dem Handy-Hotspot erreichbar"})
+                    return self._send(200, chat.status(int(q.get("since", ["0"])[0])))
                 if u.path == "/favicon.ico":
                     return self._send(204, b"", "image/x-icon")
                 self._send(404, {"error": "unbekannt"})
@@ -94,16 +99,26 @@ def make_handler(cam, alarms, claude, claude_allowed, index_html):
                     if not claude_allowed(self.client_address[0]):
                         return self._send(403, {"error": "Claude nur aus dem Handy-Hotspot erreichbar"})
                     act = u.path.rsplit("/", 1)[1]
+                    d = json.loads(body or b"{}")
+                    if u.path.startswith("/api/claude/chat/"):
+                        if act == "send":
+                            chat.send(str(d.get("text", "")))
+                        elif act == "answer":  # Freigabe; bei sudo mit Passwort (nur im Body, nie gespeichert)
+                            chat.answer(d.get("id"), str(d.get("decision", "deny")), d.get("password"))
+                        elif act == "interrupt":
+                            chat.interrupt()
+                        elif act == "reset":
+                            chat.reset()
+                        else:
+                            return self._send(404, {"error": "unbekannt"})
+                        return self._send(200, {"ok": True})
                     if act == "install":
                         claude.install()
                     elif act == "login":
                         claude.login()
-                    elif act == "remote":
-                        claude.remote()
                     elif act == "stop":
                         claude.stop()
                     elif act == "send":  # Text im Body (Anmelde-Code gehört nicht in die URL)
-                        d = json.loads(body or b"{}")
                         claude.send(str(d.get("text", "")), enter=bool(d.get("enter", True)))
                     else:
                         return self._send(404, {"error": "unbekannt"})
@@ -186,7 +201,8 @@ def main():
     alarms = Alarms(Speaker(cfg))
     cam = CameraService(cfg, alarms)
     index_html = (WEB / "index.html").read_text().replace("{{CAM_ID}}", cfg["cam_id"])
-    claude = ClaudeManager(cfg["cam_id"], cfg["data_dir"])
+    claude = ClaudeManager(cfg["cam_id"])
+    chat = ClaudeChat(cfg["cam_id"], cfg["data_dir"])
     wifi_ref = {}
 
     def claude_allowed(ip):
@@ -197,7 +213,7 @@ def main():
         return w is not None and w.in_hotspot(ip)
 
     srv = ThreadingHTTPServer(("0.0.0.0", int(cfg["port"])),
-                              make_handler(cam, alarms, claude, claude_allowed, index_html))
+                              make_handler(cam, alarms, claude, chat, claude_allowed, index_html))
     srv.daemon_threads = True
     spoken_id = f"Kamera {cfg['cam_id'][3:]}" if cfg["cam_id"].startswith("CAM") else cfg["cam_id"]
     if not alarms.is_active("crash"):
@@ -223,6 +239,7 @@ def main():
         srv.serve_forever(poll_interval=0.5)
     finally:
         claude.shutdown()
+        chat.shutdown()
         cam.shutdown(clean=clean["v"])
         log("Beendet")
     return 0

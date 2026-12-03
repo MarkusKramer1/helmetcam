@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""SUDO_ASKPASS-Helfer: fragt das sudo-Passwort über die Webapp ab (Tab "Claude").
+
+sudo ruft dieses Programm auf; es schickt den Befehl, für den sudo das Passwort will, an den camrec-Dienst
+(Unix-Socket $CAMREC_ASKPASS_SOCK). Die Webapp zeigt Befehl + Passwortfeld; erst wenn der Nutzer dort
+bestätigt, kommt das Passwort zurück und wird an sudo ausgegeben. Abbrechen / Zeitüberschreitung -> Exit 1.
+Das Passwort wird nirgends gespeichert.
+"""
+import json
+import os
+import socket
+import sys
+
+
+def sudo_command():
+    """Befehlszeile des aufrufenden sudo (für die Anzeige in der Webapp)."""
+    try:
+        args = open(f"/proc/{os.getppid()}/cmdline", "rb").read().split(b"\0")
+        args = [a.decode(errors="replace") for a in args if a]
+        while args and (args[0].endswith("sudo") or args[0] in ("-A", "-k")):
+            args.pop(0)
+        return " ".join(args)
+    except OSError:
+        return "?"
+
+
+def main():
+    path = os.environ.get("CAMREC_ASKPASS_SOCK")
+    if not path:
+        print("askpass: CAMREC_ASKPASS_SOCK fehlt", file=sys.stderr)
+        return 1
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(330)
+    try:
+        s.connect(path)
+        s.sendall(json.dumps({"prompt": " ".join(sys.argv[1:]), "command": sudo_command()}).encode() + b"\n")
+        data = b""
+        while not data.endswith(b"\n"):
+            chunk = s.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+    except OSError as ex:
+        print(f"askpass: {ex}", file=sys.stderr)
+        return 1
+    reply = json.loads(data or b"{}")
+    if reply.get("password") is None:
+        print("askpass: in der Webapp abgelehnt", file=sys.stderr)
+        return 1
+    sys.stdout.write(reply["password"] + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

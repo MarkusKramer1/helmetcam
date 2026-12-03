@@ -1,0 +1,4 @@
+#!/bin/sh
+# sudo für Claude-Sitzungen aus der Webapp: Passwort wird für JEDEN Befehl über die Webapp abgefragt
+# (-A: Abfrage über $SUDO_ASKPASS = tools/askpass, -k: keine zwischengespeicherte Anmeldung verwenden).
+exec /usr/bin/sudo -A -k "$@"

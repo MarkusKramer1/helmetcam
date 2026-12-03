@@ -88,6 +88,35 @@
                    background: #0d1014; color: var(--fg); }
   .sendrow button { padding: 8px 12px; font-size: 13px; }
   .note { color: var(--mute); font-size: 13px; margin-top: 8px; }
+  #chat { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
+  .msg-u { align-self: flex-end; background: var(--acc); color: #fff; padding: 8px 12px; border-radius: 14px 14px 4px 14px;
+           max-width: 85%; white-space: pre-wrap; word-break: break-word; }
+  .msg-a { align-self: flex-start; background: #232a33; padding: 8px 12px; border-radius: 14px 14px 14px 4px; max-width: 92%;
+           white-space: pre-wrap; word-break: break-word; }
+  .msg-a code, .tool code { background: #0b0d10; padding: 0 4px; border-radius: 4px; font-size: 13px; }
+  .msg-i { align-self: center; color: var(--mute); font-size: 12px; text-align: center; }
+  .msg-e { align-self: stretch; background: #4a1714; color: #ffb4ab; padding: 8px 10px; border-radius: 10px; font-size: 13px; }
+  .tool { align-self: stretch; font-size: 12px; color: var(--mute); background: #141920; border-radius: 8px; padding: 6px 8px; }
+  .tool summary { cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tool summary b { color: var(--fg); } .tool.err summary b { color: var(--rec); }
+  .tool pre { margin: 6px 0 0; white-space: pre-wrap; word-break: break-all; max-height: 220px; overflow: auto; color: #c9d1d9; }
+  .ask { border: 2px solid var(--warn); background: #2b2500; border-radius: 12px; padding: 10px; display: grid; gap: 8px; }
+  .ask.sudo { border-color: var(--rec); background: #3a1310; }
+  .ask pre { margin: 0; white-space: pre-wrap; word-break: break-all; font-size: 13px; background: #0b0d10; padding: 8px;
+             border-radius: 8px; max-height: 200px; overflow: auto; }
+  .ask .btns { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
+  .ask .btns.two { grid-template-columns: 1fr 1fr; }
+  .ask button { padding: 12px 6px; font-size: 14px; }
+  .ask input { font: inherit; padding: 12px; border-radius: 10px; border: 1px solid var(--line); background: #0d1014;
+               color: var(--fg); width: 100%; }
+  .composer { display: grid; grid-template-columns: 1fr auto; gap: 6px; margin-top: 10px; align-items: end; }
+  .composer textarea { font: inherit; padding: 10px; border-radius: 12px; border: 1px solid var(--line); background: #0d1014;
+                       color: var(--fg); resize: none; min-height: 46px; max-height: 160px; }
+  .composer button { padding: 12px 14px; background: var(--acc); }
+  .chatbar { display: flex; gap: 8px; justify-content: space-between; align-items: center; margin-top: 6px; font-size: 13px; color: var(--mute); }
+  .chatbar button { padding: 6px 10px; font-size: 13px; background: var(--line); }
+  .typing { color: var(--mute); font-size: 13px; }
+  .typing::after { content: "…"; animation: pulse 1.2s infinite; }
 </style>
 </head>
 <body>
@@ -148,22 +177,27 @@
 </div>
 
 <div id="pageClaude" class="hidden">
-<div class="card">
-  <div class="row"><h2>Claude Code auf diesem Laptop</h2><span id="cVer" class="note" style="margin:0"></span></div>
+<div class="card" id="cSetup">
+  <div class="row"><h2>Claude einrichten</h2><span id="cVer" class="note" style="margin:0"></span></div>
   <div class="steps">
-    <div class="step"><div><b>1. Installieren</b><small id="c1t">–</small></div><span id="c1"></span></div>
+    <div class="step" id="cStep1"><div><b>1. Installieren</b><small id="c1t">–</small></div><span id="c1"></span></div>
     <div class="step"><div><b>2. Anmelden</b><small id="c2t">–</small></div><span id="c2"></span></div>
-    <div class="step"><div><b>3. Fernsteuerung</b><small id="c3t">–</small></div><span id="c3"></span></div>
   </div>
   <div id="cAct" class="act"></div>
   <div id="cHelp" class="note"></div>
-</div>
-<div class="card">
-  <details id="cDet"><summary>Ausgabe</summary>
+  <details id="cDet" style="margin-top:8px"><summary>Ausgabe</summary>
     <pre id="cOut" class="console"></pre>
     <div class="sendrow"><input id="cIn" placeholder="Eingabe an den laufenden Vorgang" autocomplete="off" autocapitalize="off">
       <button id="cSend">Senden</button></div>
   </details>
+</div>
+<div class="card" id="cChat">
+  <div class="row"><h2>Claude</h2><span id="cAcc" class="note" style="margin:0"></span></div>
+  <div id="chat"></div>
+  <div id="cAsk"></div>
+  <div id="cTyping" class="typing hidden">Claude arbeitet</div>
+  <div class="composer"><textarea id="cMsg" rows="1" placeholder="Nachricht an Claude …"></textarea><button id="cGo">Senden</button></div>
+  <div class="chatbar"><span id="cAlways"></span><span><button id="cStop" class="hidden">■ Stopp</button> <button id="cNew">Neues Gespräch</button></span></div>
 </div>
 </div>
 
@@ -346,30 +380,32 @@ function showTab(t) {
 $("tabCam").onclick = () => showTab("cam");
 $("tabClaude").onclick = () => showTab("claude");
 
-// ------------------------------------------------------------------ Claude
+// ------------------------------------------------------------------ Claude: Einrichtung
 let cs = null, cPolling = false;
-const esc = t => String(t).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
-async function claudeAct(act, body) {
-  try {
-    const j = await api("/api/claude/" + act, { method: "POST", body: body ? JSON.stringify(body) : undefined,
-                                                 headers: { "Content-Type": "application/json" } });
-    cs = j.claude; renderClaude();
-  } catch (e) { alert(e.message); }
-}
+const esc = t => String(t == null ? "" : t).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 // nur bei Änderung neu zeichnen – sonst gehen Tipps auf Knöpfe verloren, die gerade ersetzt werden
 const setHTML = (el, h) => { if (el._h !== h) { el.innerHTML = h; el._h = h; } };
+async function post(path, body) {
+  return api(path, { method: "POST", body: JSON.stringify(body || {}), headers: { "Content-Type": "application/json" } });
+}
+async function claudeAct(act, body) {
+  try { const j = await post("/api/claude/" + act, body); cs = j.claude; renderClaude(); } catch (e) { alert(e.message); }
+}
 function renderClaude() {
   const c = cs; if (!c) return;
   const job = c.job && c.job.running ? c.job.kind : null;
+  const ready = c.installed && c.logged_in;
+  $("cSetup").classList.toggle("hidden", ready && !job);
+  $("cChat").classList.toggle("hidden", !ready);
+  $("cAcc").textContent = c.logged_in ? (c.account || "") : "";
   $("cVer").textContent = c.version || "";
   const btn = (label, act) => '<button onclick="claudeAct(\'' + act + '\')">' + label + "</button>";
   const ok = '<span class="done">✓</span>';
+  $("cStep1").classList.toggle("hidden", c.installed && !job);
   $("c1t").textContent = c.installed ? "installiert" : job === "install" ? "wird installiert …" : "nicht installiert";
   setHTML($("c1"), c.installed ? ok : job === "install" ? "" : btn("Installieren", "install"));
-  $("c2t").textContent = c.logged_in ? (c.account || "angemeldet") + (c.plan ? " · " + c.plan : "") : job === "login" ? "Anmeldung läuft …" : "nicht angemeldet";
+  $("c2t").textContent = c.logged_in ? (c.account || "angemeldet") : job === "login" ? "Anmeldung läuft …" : "nicht angemeldet";
   setHTML($("c2"), !c.installed ? "" : c.logged_in ? ok : job === "login" ? "" : btn("Anmelden", "login"));
-  $("c3t").textContent = job === "remote" ? "läuft – in der Claude-App öffnen" : c.remote_wanted ? "wird gestartet …" : "aus";
-  setHTML($("c3"), !c.logged_in ? "" : job === "remote" ? btn("Stoppen", "stop") : job ? "" : btn("Starten", "remote"));
   let a = "";
   if (c.prompt && c.prompt.type === "yesno")
     a += '<div class="note" style="color:var(--fg)">' + esc(c.prompt.text) + '</div><div class="yesno">' +
@@ -378,31 +414,103 @@ function renderClaude() {
     a += '<a class="big" target="_blank" rel="noopener" href="' + esc(c.login_url) + '">① Anmeldeseite öffnen</a>' +
          '<input id="cCode" placeholder="② Code von der Seite hier einfügen" autocomplete="off" autocapitalize="off">' +
          '<button onclick="claudeAct(\'send\',{text:$(\'cCode\').value.trim()})">③ Code senden</button>';
-  if (job === "remote")
-    a += '<a class="big" target="_blank" rel="noopener" href="' + esc(c.session_url || "https://claude.ai/code") + '">In Claude öffnen</a>';
-  if (job && job !== "remote") a += '<button style="background:var(--line)" onclick="claudeAct(\'stop\')">Abbrechen</button>';
+  if (job) a += '<button style="background:var(--line)" onclick="claudeAct(\'stop\')">Abbrechen</button>';
   if (!job && c.job && c.job.exit && c.job.exit !== 0)
     a += '<div class="note" style="color:var(--warn)">Letzter Vorgang (' + c.job.kind + ') mit Fehler ' + c.job.exit + ' beendet – siehe Ausgabe.</div>';
   setHTML($("cAct"), a);
-  setHTML($("cHelp"), job === "remote"
-    ? "Claude-App → Code → Sitzung <b>" + esc(st ? st.cam_id : "") + " Helmkamera</b>. Claude arbeitet im Repo-Ordner dieses Laptops und kann z. B. <code>camrec log</code> lesen und den Dienst mit <code>camrec restart</code> neu starten – die Sitzung läuft danach weiter."
-    : !c.installed ? "Braucht Internet über den Hotspot. Installiert ohne Admin-Rechte nach ~/.local/bin."
+  setHTML($("cHelp"), !c.installed ? "Braucht Internet über den Hotspot. Installiert ohne Admin-Rechte nach ~/.local/bin."
     : !c.logged_in ? "Anmeldung mit deinem Claude-Konto (Abo nötig). Die Seite zeigt nach dem Anmelden einen Code – den hier einfügen." : "");
   const out = $("cOut"), atEnd = out.scrollTop + out.clientHeight >= out.scrollHeight - 20;
   out.textContent = (c.output || []).join("\n") || "(keine Ausgabe)";
   if (atEnd) out.scrollTop = out.scrollHeight;
 }
+
+// ------------------------------------------------------------------ Claude: Chat
+let chatLast = 0, chat = null;
+const chatEls = {};
+const md = t => esc(t).replace(/`([^`\n]+)`/g, "<code>$1</code>").replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>");
+function chatEl(e) {
+  const d = document.createElement(e.kind === "tool" ? "details" : "div");
+  if (e.kind === "user") { d.className = "msg-u"; d.textContent = e.text; }
+  else if (e.kind === "assistant") { d.className = "msg-a"; d.innerHTML = md(e.text); }
+  else if (e.kind === "error") { d.className = "msg-e"; d.textContent = e.text; }
+  else if (e.kind === "done") { d.className = "msg-i"; d.textContent = "fertig nach " + e.secs + " s"; }
+  else if (e.kind === "tool") {
+    d.className = "tool" + (e.error ? " err" : "");
+    d.innerHTML = "<summary>" + (e.result == null ? "⏳" : e.error ? "✗" : "✓") + " <b>" + esc(e.name) + "</b> " + esc(e.summary) +
+                  "</summary><pre>" + esc(e.summary) + (e.result != null ? "\n──\n" + esc(e.result) : "") + "</pre>";
+  } else { d.className = "msg-i"; d.textContent = e.text; }
+  return d;
+}
+function renderChat(st) {
+  const box = $("chat"), nearEnd = window.innerHeight + window.scrollY >= document.body.scrollHeight - 80;
+  for (const e of st.events) {
+    const el = chatEl(e), old = chatEls[e.i];
+    if (old) { if (old.open) el.open = true; old.replaceWith(el); } else box.appendChild(el);
+    chatEls[e.i] = el;
+  }
+  chatLast = Math.max(chatLast, st.last);
+  let h = "";
+  for (const p of st.pending) {
+    if (p.kind === "sudo")
+      h += '<div class="ask sudo"><b>sudo-Passwort für diesen Befehl?</b><pre>sudo ' + esc(p.detail) + '</pre>' +
+           '<input type="password" id="pw' + p.id + '" placeholder="Passwort von ' + esc(st.user || "diesem Laptop") + '" autocomplete="off">' +
+           '<div class="btns two"><button style="background:var(--rec)" onclick="answer(' + p.id + ',\'allow\')">Ausführen</button>' +
+           '<button style="background:var(--line)" onclick="answer(' + p.id + ',\'deny\')">Ablehnen</button></div></div>';
+    else
+      h += '<div class="ask"><b>Claude möchte ' + esc(p.tool) + ' ausführen:</b><pre>' + esc(p.detail) + '</pre>' +
+           '<div class="btns"><button style="background:var(--ok)" onclick="answer(' + p.id + ',\'allow\')">Erlauben</button>' +
+           '<button onclick="answer(' + p.id + ',\'always\')">Immer (' + esc(p.tool) + ')</button>' +
+           '<button style="background:var(--line)" onclick="answer(' + p.id + ',\'deny\')">Ablehnen</button></div></div>';
+  }
+  setHTML($("cAsk"), h);
+  if (st.pending.length && !chat?.pending?.length && navigator.vibrate) navigator.vibrate(80);
+  $("cTyping").classList.toggle("hidden", !st.busy || st.pending.length > 0);
+  $("cStop").classList.toggle("hidden", !st.busy);
+  $("cGo").disabled = st.busy;
+  $("cAlways").textContent = st.always.length ? "immer erlaubt: " + st.always.join(", ") : "";
+  chat = st;
+  if (nearEnd && st.events.length) window.scrollTo(0, document.body.scrollHeight);
+}
+async function answer(id, decision) {
+  const pw = $("pw" + id);
+  if (decision === "allow" && pw && !pw.value) { pw.focus(); return; }
+  try { await post("/api/claude/chat/answer", { id, decision, password: pw ? pw.value : undefined }); if (pw) pw.value = ""; }
+  catch (e) { alert(e.message); }
+  pollChatOnce();
+}
+async function pollChatOnce() {
+  try { renderChat(await api("/api/claude/chat?since=" + chatLast)); } catch (e) {}
+}
 async function pollClaude() {
   if (cPolling) return; cPolling = true;
+  let n = 0;
   while (tab === "claude") {
     if (visible()) {
-      try { cs = await api("/api/claude"); renderClaude(); }
-      catch (e) { setHTML($("cAct"), '<div class="note" style="color:var(--warn)">' + esc(e.message) + "</div>"); }
+      try {
+        if (!cs || n % 5 === 0 || (cs.job && cs.job.running)) { cs = await api("/api/claude"); renderClaude(); }
+        if (cs && cs.logged_in) await pollChatOnce();
+      } catch (e) { setHTML($("cAct"), '<div class="note" style="color:var(--warn)">' + esc(e.message) + "</div>"); $("cSetup").classList.remove("hidden"); }
+      n++;
     }
-    await sleep(1000);
+    await sleep(chat && chat.busy ? 700 : 1500);
   }
   cPolling = false;
 }
+$("cGo").onclick = async () => {
+  const t = $("cMsg").value.trim(); if (!t) return;
+  try { await post("/api/claude/chat/send", { text: t }); $("cMsg").value = ""; $("cMsg").style.height = ""; }
+  catch (e) { alert(e.message); }
+  pollChatOnce();
+};
+$("cMsg").oninput = () => { const m = $("cMsg"); m.style.height = ""; m.style.height = Math.min(m.scrollHeight, 160) + "px"; };
+$("cMsg").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey && !("ontouchstart" in window)) { e.preventDefault(); $("cGo").onclick(); } };
+$("cStop").onclick = () => post("/api/claude/chat/interrupt").catch(e => alert(e.message));
+$("cNew").onclick = async () => {
+  if (!confirm("Neues Gespräch beginnen? Der bisherige Verlauf wird gelöscht.")) return;
+  await post("/api/claude/chat/reset").catch(e => alert(e.message));
+  $("chat").innerHTML = ""; for (const k in chatEls) delete chatEls[k]; chatLast = 0; pollChatOnce();
+};
 $("cSend").onclick = () => { const v = $("cIn").value; $("cIn").value = ""; claudeAct("send", { text: v }); };
 $("cIn").onkeydown = e => { if (e.key === "Enter") $("cSend").onclick(); };
 showTab(tab);

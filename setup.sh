@@ -220,7 +220,7 @@ Fertig – $ID ist eingerichtet.
   Webapp:         http://$NAME.local$( [[ "$PORT" == 80 ]] || echo ":$PORT" )
   Aufnahmen:      $DATA_DIR
   Befehle:        camrec status | start | stop | log | update
-  Fernwartung:    Webapp, Tab "Claude" (installieren, anmelden, Fernsteuerung starten)
+  Fernwartung:    Webapp, Tab "Claude" (einmal anmelden, dann direkt mit Claude schreiben)
 
 Der Dienst startet automatisch beim Booten. Laptop zuklappen, in den Rucksack, im Handy die Webapp öffnen.
 EOF

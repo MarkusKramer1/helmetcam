@@ -89,18 +89,19 @@ Für Warnungen und Alarme wird kurz auf `sound_volume` (Standard 100 %) gestellt
 
 ## Fernwartung mit Claude (Tab „Claude“)
 
-Für Fehlersuche und Reparaturen vom Handy aus, ohne Laptop aufzuklappen:
+Fehlersuche und Reparaturen vom Handy aus: im Tab **Claude** direkt mit Claude Code auf dem Laptop schreiben.
 
-1. **Installieren** – Claude Code (offizielles Skript, ohne Admin-Rechte nach `~/.local/bin`). Macht `setup.sh`
-   schon, sonst per Knopf (braucht Internet über den Hotspot).
-2. **Anmelden** – „Anmeldeseite öffnen“, mit dem eigenen Claude-Konto (Abo) anmelden, den angezeigten Code
-   kopieren und in der Webapp einfügen.
-3. **Fernsteuerung starten** – beim ersten Mal fragt Claude, ob es dem Repo-Ordner vertrauen darf: **Ja**.
-   Danach in der **Claude-App → Code** die Sitzung „CAM3 Helmkamera“ öffnen.
-
-Claude arbeitet im Repo-Ordner des Laptops, kann das Log lesen (`camrec log`), Code ändern und den Dienst mit
-`camrec restart` neu starten (ohne Passwort). Die Fernsteuerung läuft nach dem Neustart in derselben Sitzung weiter.
-Der Tab ist nur aus dem Handy-Hotspot erreichbar, nicht aus anderen Netzen (z. B. eduroam).
+- **Einrichten (einmal):** Claude Code steckt im Python-Paket `claude-agent-sdk` (installiert `setup.sh`).
+  **Anmelden** → „Anmeldeseite öffnen“, mit dem eigenen Claude-Konto (Abo) anmelden, den angezeigten Code in der
+  Webapp einfügen.
+- **Chat:** Claude arbeitet im Repo-Ordner, liest Log und Status selbst (`camrec log`, `camrec status`, …).
+  Alles, was etwas verändert (Befehle, Dateien), erscheint vorher als Karte: **Erlauben** / **Immer** (dieses
+  Werkzeug für das Gespräch) / **Ablehnen**. **Stopp** bricht ab, **Neues Gespräch** löscht den Verlauf.
+- **sudo:** Für jeden einzelnen sudo-Befehl zeigt die Webapp den Befehl und fragt das Passwort des Laptops ab.
+  Es wird nur an diesen einen sudo-Aufruf übergeben (`SUDO_ASKPASS`, `sudo -k`) und nirgends gespeichert.
+  Ablehnen → der Befehl läuft nicht.
+- `camrec restart` geht ohne Passwort. Der Verlauf und das Gespräch überstehen den Neustart.
+- Der Tab ist nur aus dem Handy-Hotspot (WPA2) erreichbar, nicht aus anderen Netzen (z. B. eduroam).
 
 ## Daten
 
@@ -156,7 +157,8 @@ Entfernen: `./uninstall.sh` (Aufnahmen bleiben erhalten).
 camrec/camera.py     Kameradienst: Zustände, Aufnahme, Wiederverbindung, Vorschau, mDNS-Name
 camrec/alarm.py      Töne, Sprachansagen, aktive Alarme
 camrec/wifi.py       Wechsel auf den Handy-Hotspot
-camrec/claude.py     Claude Code installieren/anmelden/fernsteuern (Tab „Claude“)
+camrec/claude.py     Claude Code anmelden (Tab „Claude“)
+camrec/chat.py       Chat mit Claude Code, Freigaben, sudo über die Webapp (tools/askpass)
 camrec/encoders.py   ffmpeg-Writer, Encoder-Erkennung, Disparitäts-Kodierung, IMU-CSV
 camrec/server.py     HTTP-Server + API (nur Standardbibliothek)
 camrec/web/          Webapp (eine HTML-Datei, keine externen Abhängigkeiten)
@@ -167,4 +169,5 @@ setup.sh             Einrichtung (Pakete, udev, WLAN, polkit, systemd)
 
 API: `GET /api/status`, `GET /api/color.jpg`, `GET /api/depth.jpg`, `GET /api/recordings`,
 `POST /api/start`, `POST /api/stop`, `POST /api/mark?label=…`, `POST /api/ack`, `POST /api/soundtest`,
-`GET /api/claude`, `POST /api/claude/{install,login,remote,stop,send}` (nur aus dem Hotspot).
+`GET /api/claude`, `POST /api/claude/{install,login,stop,send}`, `GET /api/claude/chat?since=`,
+`POST /api/claude/chat/{send,answer,interrupt,reset}` (nur aus dem Hotspot).
