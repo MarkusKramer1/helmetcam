@@ -74,6 +74,7 @@ Für Warnungen und Alarme wird kurz auf `sound_volume` (Standard 100 %) gestellt
 | kurze Melodie + „Mit dem Handy verbunden“ | Hotspot gefunden |
 | kurze Melodie + „Aufnahme läuft“ / „Aufnahme gestoppt“ | Start / Stopp |
 | einzelner Ton | Marke gesetzt |
+| kurze Melodie + „Kamera angeschlossen“ / 3 Pieptöne + „Kamera getrennt“ | Kamera ein-/ausgesteckt (immer, auch ohne Aufnahme); an USB 2 kommt eine Warnung |
 | **3 Pieptöne** + Warnung, alle 1–5 min wiederholt | Bildrate zu niedrig, IMU ohne Daten, Laptop kommt nicht hinterher (Bilder verworfen), Speicher < 10 min, Akku ≤ 15 % |
 | **Sirene** + Alarm, alle 20–30 s wiederholt | Kamera während der Aufnahme getrennt, Aufnahme vom Dienst gestoppt (Speicher voll, Encoder-Fehler, Akku ≤ 5 %), Dienst war abgestürzt |
 

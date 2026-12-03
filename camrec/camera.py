@@ -78,7 +78,19 @@ class _NoAlarms:
     def clear(self, *a, **k): pass
     def tick(self): pass
     def ack(self): pass
+    def is_active(self, key): return False
     def list(self): return []
+
+
+def usb_camera():
+    """USB-Geschwindigkeit (Mbit/s) einer angesteckten RealSense oder None – ohne die Kamera zu öffnen."""
+    for d in Path("/sys/bus/usb/devices").iterdir():
+        try:
+            if (d / "idVendor").read_text().strip() == "8086" and (d / "idProduct").read_text().startswith("0b"):
+                return int(float((d / "speed").read_text()))
+        except (OSError, ValueError):
+            continue
+    return None
 
 
 def battery():
@@ -493,6 +505,7 @@ class CameraService:
     def _watchdog(self):
         last_counts, last_t = dict(self.counts), time.monotonic()
         next_retry = 0.0
+        usb_seen, usb_pending, usb_count = usb_camera(), None, 0
         sd_notify("READY=1")
         while True:
             time.sleep(1.0)
@@ -515,6 +528,16 @@ class CameraService:
                         self._abort(f"Encoder-Fehler: {err}", "Fehler beim Speichern der Videos.")
                     else:
                         self._check_health(now, rec, free)
+                # Kamera ein-/ausgesteckt? (immer ansagen; während der Aufnahme übernimmt der Alarm "camera")
+                usb = usb_camera()
+                if (usb is None) != (usb_seen is None):
+                    usb_count = usb_count + 1 if (usb is None) == (usb_pending is None) else 1
+                    usb_pending = usb
+                    if usb_count >= 2:  # 2 s stabil
+                        usb_seen = usb
+                        self._announce_usb(usb)
+                else:
+                    usb_count = 0
                 # Kamera getrennt?
                 if self.pipe is not None and now - self.last_frame > STALL_S and now - self.started_at > 5:
                     log("Keine Bilder mehr – Kamera getrennt?")
@@ -560,6 +583,20 @@ class CameraService:
                 self.alarms.tick()
             except Exception:
                 log("watchdog:\n" + traceback.format_exc())
+
+    def _announce_usb(self, speed):
+        if speed is None:
+            if not self.want_recording:
+                self.alarms.raise_("unplugged", "warn", "Kamera getrennt.", repeat=0)
+            return
+        self.alarms.clear("unplugged")
+        if speed < 5000:
+            self.alarms.raise_("usb2", "warn", "Kamera hängt an USB 2. Bitte einen USB 3 Anschluss verwenden.",
+                               repeat=0)
+        else:
+            self.alarms.clear("usb2")
+            if not self.alarms.is_active("camera"):  # während der Aufnahme kommt "wieder verbunden" vom Neustart
+                self.alarms.speaker.say("info", "Kamera angeschlossen.")
 
     def _check_health(self, now, rec, free_gb):
         """Laufende Aufnahme prüfen; Probleme ansagen, behobene wieder entfernen."""
