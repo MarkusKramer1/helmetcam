@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from .camera import CameraService, CamError, MdnsPublisher, log
+from .camera import CameraService, CamError, MdnsPublisher, log, web_name
 from .wifi import HotspotWatcher
 
 WEB = Path(__file__).parent / "web"
@@ -166,7 +166,7 @@ def main():
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
-    host = f"{cfg['cam_id'].lower()}.local" + ("" if int(cfg["port"]) == 80 else f":{cfg['port']}")
+    host = f"{web_name(cfg['cam_id'])}.local" + ("" if int(cfg["port"]) == 80 else f":{cfg['port']}")
     log(f"Webapp: http://{host}")
     try:
         srv.serve_forever(poll_interval=0.5)

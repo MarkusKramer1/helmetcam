@@ -584,16 +584,23 @@ class CameraService:
         self._stop_camera()
 
 
+def web_name(cam_id):
+    """Webname des Laptops. Nicht <cam_id>.local: das iPhone mit Hotspot "CAM3" heißt im Netz selbst cam3.local."""
+    return f"{cam_id.lower()}-pc"
+
+
 class MdnsPublisher:
-    """Veröffentlicht <cam_id>.local per avahi auf der aktuellen IP (ohne den Rechnernamen zu ändern)."""
+    """Veröffentlicht <cam_id>-pc.local per avahi auf der aktuellen IP (ohne den Rechnernamen zu ändern)."""
 
     def __init__(self, cam_id, port, ip_source=None):
-        self.name = f"{cam_id.lower()}.local"
+        self.name = f"{web_name(cam_id)}.local"
         self.ip_source = ip_source  # z. B. IP im Hotspot-Netz; Vorrang vor der Standardroute
         self.cam_id, self.port = cam_id, port
         self.proc = self.svc = None
         self.ip = None
-        self.disabled = socket.gethostname().lower() == cam_id.lower()  # avahi kennt den Namen dann schon
+        self._failed_ip = None
+        self._retry_at = 0.0
+        self.disabled = socket.gethostname().lower() == web_name(cam_id)  # avahi kennt den Namen dann schon
         if shutil.which("avahi-publish") is None:
             log("avahi-publish fehlt – mDNS-Name wird nicht veröffentlicht")
             self.disabled = True
@@ -614,13 +621,26 @@ class MdnsPublisher:
         while True:
             try:
                 ip = (self.ip_source() if self.ip_source else None) or self.current_ip()
-                if not self.disabled and (ip != self.ip or (self.proc and self.proc.poll() is not None)):
-                    self._kill()
-                    self.ip = ip
-                    if ip:
+                if not self.disabled:
+                    died = self.proc is not None and self.proc.poll() is not None
+                    if died:
+                        err = (self.proc.stderr.read() or b"").decode(errors="replace")
+                        self.proc = None
+                        if "collision" in err.lower():
+                            if self._failed_ip != ip:
+                                log(f"mDNS: {self.name} ist im Netz schon vergeben (anderes Gerät mit diesem Namen?)")
+                            self._failed_ip = ip
+                            self._retry_at = time.time() + 60
+                    if ip != self.ip:
+                        self._failed_ip = None
+                    retry = self._failed_ip is None or time.time() >= self._retry_at  # Konflikt: 1x/min neu
+                    if ip and (ip != self.ip or (self.proc is None and retry)):
+                        self._kill()
+                        self.ip = ip
                         self.proc = subprocess.Popen(["avahi-publish", "-a", "-R", self.name, ip],
-                                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                        log(f"mDNS: {self.name} -> {ip}")
+                                                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                        if self._failed_ip is None:
+                            log(f"mDNS: {self.name} -> {ip}")
                 if self.svc is None or self.svc.poll() is not None:
                     if shutil.which("avahi-publish"):
                         self.svc = subprocess.Popen(
@@ -631,6 +651,11 @@ class MdnsPublisher:
             time.sleep(10)
 
     def _kill(self):
-        if self.proc is not None and self.proc.poll() is None:
-            self.proc.terminate()
+        if self.proc is not None:
+            if self.proc.poll() is None:
+                self.proc.terminate()
+            try:
+                self.proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
         self.proc = None

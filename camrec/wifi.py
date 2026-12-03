@@ -35,6 +35,10 @@ class HotspotWatcher:
         except Exception:
             log(f"WLAN-Verbindung {self.con} nicht vorhanden (setup.sh ausführen) – Hotspot-Wechsel aus")
             return
+        try:
+            self.device, self.ip = self._active()  # sofort, damit mDNS gleich die Hotspot-IP nimmt
+        except Exception:
+            pass
         threading.Thread(target=self._loop, daemon=True, name="hotspot").start()
 
     def _say(self, msg):

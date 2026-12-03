@@ -4,7 +4,7 @@
 #  - Pakete (ffmpeg, avahi, Video-Treiber passend zur GPU), Python-Umgebung (.venv)
 #  - Kamerazugriff ohne root (udev)
 #  - WLAN: verbindet sich automatisch mit dem Handy-Hotspot "CAM3" (Passwort "CAM3CAM3")
-#  - Dienst "camrec": startet beim Booten, Webapp unter http://cam3.local, blockiert Ruhezustand/Deckel
+#  - Dienst "camrec": startet beim Booten, Webapp unter http://cam3-pc.local, blockiert Ruhezustand/Deckel
 #
 # Erneut ausführbar (z. B. mit anderer ID). Als normaler Benutzer starten, nicht mit sudo.
 # Optionen per Umgebungsvariable: PSK=<passwort> PORT=<port> DATA_DIR=<ordner> LID_IGNORE=1
@@ -26,7 +26,7 @@ USER_NAME="$(id -un)"
 DATA_DIR="${DATA_DIR:-$HOME/camrec_data}"
 PSK="${PSK:-${ID}${ID}}"          # WPA2 verlangt mindestens 8 Zeichen
 PORT="${PORT:-80}"
-NAME="$(echo "$ID" | tr '[:upper:]' '[:lower:]')"
+NAME="$(echo "$ID" | tr '[:upper:]' '[:lower:]')-pc"   # Webname; cam3.local belegt das iPhone selbst
 
 if (( ${#PSK} < 8 )); then echo "Passwort muss mindestens 8 Zeichen haben (WPA2)."; exit 1; fi
 

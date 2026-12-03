@@ -6,7 +6,7 @@ gesteuert über eine Webapp im Handy-Browser. Fünf Setups: **CAM1 … CAM5**.
 ```
  Kamera (Helm) ──USB 3──> Laptop (Rucksack, zugeklappt) ──WLAN──> Handy-Hotspot "CAM3"
                                                                       │
-                                              Browser: http://cam3.local
+                                              Browser: http://cam3-pc.local
 ```
 
 - **Vorschau** mit AprilTag-Erkennung (36h11, Abstand), Tiefenbild, IMU-Verlauf, Aufnahmestatus
@@ -32,15 +32,16 @@ cd ~/helmetcam
 Hotspot **CAM3** (Passwort **CAM3CAM3**) an und startet den Dienst `camrec`. Erneut ausführen ist unbedenklich,
 z. B. um einem Laptop eine andere ID zu geben.
 
-| ID   | Hotspot-Name | Passwort   | Webapp              |
-|------|--------------|------------|---------------------|
-| CAM1 | `CAM1`       | `CAM1CAM1` | http://cam1.local   |
-| CAM2 | `CAM2`       | `CAM2CAM2` | http://cam2.local   |
-| CAM3 | `CAM3`       | `CAM3CAM3` | http://cam3.local   |
-| CAM4 | `CAM4`       | `CAM4CAM4` | http://cam4.local   |
-| CAM5 | `CAM5`       | `CAM5CAM5` | http://cam5.local   |
+| ID   | Hotspot-Name | Passwort   | Webapp                 |
+|------|--------------|------------|------------------------|
+| CAM1 | `CAM1`       | `CAM1CAM1` | http://cam1-pc.local   |
+| CAM2 | `CAM2`       | `CAM2CAM2` | http://cam2-pc.local   |
+| CAM3 | `CAM3`       | `CAM3CAM3` | http://cam3-pc.local   |
+| CAM4 | `CAM4`       | `CAM4CAM4` | http://cam4-pc.local   |
+| CAM5 | `CAM5`       | `CAM5CAM5` | http://cam5-pc.local   |
 
-(WLAN-Passwörter brauchen mindestens 8 Zeichen, daher die doppelte ID.)
+(WLAN-Passwörter brauchen mindestens 8 Zeichen, daher die doppelte ID. Der Webname endet auf `-pc`, weil ein
+iPhone mit dem Namen `CAM3` im Netz selbst schon `cam3.local` heißt.)
 
 Optionen: `PSK=anderesPasswort ./setup.sh CAM3`, `PORT=8080 …`, `DATA_DIR=/media/ssd/camrec …`,
 `LID_IGNORE=1 …` (Deckel-Schalter dauerhaft ignorieren, falls das Blockieren nicht klappt).
@@ -52,15 +53,15 @@ Optionen: `PSK=anderesPasswort ./setup.sh CAM3`, `PORT=8080 …`, `DATA_DIR=/med
 2. **Kamera** per USB-3-Kabel anstecken (blauer Port / SS-Symbol), Laptop einschalten bzw. aufwecken,
    zuklappen, in den Rucksack. Der Laptop verbindet sich von selbst, auch aus einem anderen WLAN heraus
    (der Dienst prüft alle 15 s, ob der Hotspot sichtbar ist).
-3. Im Handy-Browser **`cam3.local`** öffnen → Vorschau prüfen (AprilTag, Tiefe, IMU) → **Aufnahme starten**.
+3. Im Handy-Browser **`cam3-pc.local`** öffnen → Vorschau prüfen (AprilTag, Tiefe, IMU) → **Aufnahme starten**.
 4. Unterwegs: **⚑ Marke** setzt eine Zeitmarke. Die Seite darf geschlossen werden, die Aufnahme läuft weiter.
 5. **Aufnahme stoppen** in der Webapp. Daten liegen in `~/camrec_data/CAM3_<datum>_<zeit>/`.
 
 Startet man eine Aufnahme ohne Handy: `camrec start` / `camrec stop` im Terminal.
 
-**Android:** Nicht jeder Android-Browser kann `.local`-Adressen auflösen. Falls `cam3.local` nicht lädt:
+**Android:** Nicht jeder Android-Browser kann `.local`-Adressen auflösen. Falls `cam3-pc.local` nicht lädt:
 die IP des Laptops nehmen (Hotspot-Einstellungen → verbundene Geräte, oder am Laptop `hostname -I`),
-alternativ Firefox oder eine mDNS-/Bonjour-Browser-App. Auf dem iPhone funktioniert `cam3.local` direkt.
+alternativ Firefox oder eine mDNS-/Bonjour-Browser-App. Auf dem iPhone funktioniert `cam3-pc.local` direkt.
 
 ## Daten
 
@@ -103,7 +104,7 @@ camrec status | start | stop | mark [text] | list | log | restart | update | che
 |---|---|
 | Webapp: „Kamera hängt an USB 2.x“ | USB-3-Kabel/Port verwenden; 1280×720-Tiefe + Farbe passen nicht durch USB 2 |
 | „Keine RealSense-Kamera gefunden“ | Kabel prüfen; `lsusb \| grep 8086:0b` |
-| `cam3.local` lädt nicht | Laptop im Hotspot? (`nmcli -t -f NAME,DEVICE c show --active`), Android siehe oben |
+| `cam3-pc.local` lädt nicht | Laptop im Hotspot? (`nmcli -t -f NAME,DEVICE c show --active`), Android siehe oben |
 | Laptop schläft im Rucksack ein | `systemd-inhibit --list \| grep camrec` muss eine Zeile zeigen; sonst `LID_IGNORE=1 ./setup.sh CAM3` |
 | Log ansehen | `camrec log` bzw. `journalctl -u camrec` |
 
