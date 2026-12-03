@@ -24,6 +24,7 @@ class HotspotWatcher:
     def __init__(self, cam_id, interval=15, on_connect=None):
         self.con = f"camrec-{cam_id}"
         self.on_connect = on_connect
+        self.enabled = True     # False: nur beobachten, nicht selbst auf den Hotspot wechseln
         self.interval = interval
         self.ssid = None
         self.ip = None          # IPv4 im Hotspot-Netz, solange verbunden
@@ -89,6 +90,8 @@ class HotspotWatcher:
     def _step(self):
         self.device, self.ip = self._active()
         if not self.device:
+            if not self.enabled:
+                return
             if not self._visible():
                 self._say(f"WLAN: Hotspot {self.ssid} nicht in Reichweite")
                 return

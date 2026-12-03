@@ -87,6 +87,19 @@ Für Warnungen und Alarme wird kurz auf `sound_volume` (Standard 100 %) gestellt
   eingeschaltetem Bildschirm. Den Ton am Handy erlaubt der Browser erst nach einer Berührung der Seite.
 - Abschalten: `"sound": false` in `/etc/camrec.json`, dann `camrec restart`.
 
+## Tray-Symbol am Laptop
+
+Oben rechts in der Desktop-Leiste (startet bei der Anmeldung, im App-Menü als „Helmkamera CAMn“):
+
+- **Symbolfarbe:** grau = bereit (Kamera aus), grün = Vorschau, Kamera mit rotem Punkt + Dauer = Aufnahme,
+  gelb = Warnung, rot = Alarm/Fehler, durchgestrichen = Dienst läuft nicht.
+- **Menü:** Zustand, Kamera (angesteckt? USB 3?), Hotspot, Speicher/Akku, aktive Alarme;
+  Aufnahme starten/stoppen, Marke, Alarm quittieren, Webapp öffnen.
+- **Einstellungen:** Töne an/aus, auch Infos ansagen, Lautstärke bei Alarmen, Ton testen,
+  automatisch mit dem Hotspot verbinden, Ruhezustand blockieren (**immer** für den Rucksack /
+  **nur während Aufnahme** / nie). Gespeichert in `~/camrec_data/.einstellungen.json`, gelten sofort.
+- **Dienst:** Aufnahmeordner öffnen, Log anzeigen, Dienst neu starten.
+
 ## Fernwartung mit Claude (Tab „Claude“)
 
 Fehlersuche und Reparaturen vom Handy aus: im Tab **Claude** direkt mit Claude Code auf dem Laptop schreiben.
@@ -158,6 +171,8 @@ camrec/camera.py     Kameradienst: Zustände, Aufnahme, Wiederverbindung, Vorsch
 camrec/alarm.py      Töne, Sprachansagen, aktive Alarme
 camrec/wifi.py       Wechsel auf den Handy-Hotspot
 camrec/claude.py     Claude Code anmelden (Tab „Claude“)
+camrec/settings.py   Einstellungen zur Laufzeit, Ruhezustand blockieren
+tray/                Tray-Symbol (GTK/AppIndicator, System-Python)
 camrec/chat.py       Chat mit Claude Code, Freigaben, sudo über die Webapp (tools/askpass)
 camrec/encoders.py   ffmpeg-Writer, Encoder-Erkennung, Disparitäts-Kodierung, IMU-CSV
 camrec/server.py     HTTP-Server + API (nur Standardbibliothek)
@@ -168,6 +183,6 @@ setup.sh             Einrichtung (Pakete, udev, WLAN, polkit, systemd)
 ```
 
 API: `GET /api/status`, `GET /api/color.jpg`, `GET /api/depth.jpg`, `GET /api/recordings`,
-`POST /api/start`, `POST /api/stop`, `POST /api/mark?label=…`, `POST /api/ack`, `POST /api/soundtest`,
+`POST /api/start`, `POST /api/stop`, `POST /api/mark?label=…`, `POST /api/ack`, `POST /api/soundtest`, `GET|POST /api/settings`,
 `GET /api/claude`, `POST /api/claude/{install,login,stop,send}`, `GET /api/claude/chat?since=`,
 `POST /api/claude/chat/{send,answer,interrupt,reset}` (nur aus dem Hotspot).

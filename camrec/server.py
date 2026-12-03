@@ -8,15 +8,11 @@
     POST /api/start | /api/stop | /api/mark (?label=...)
 """
 import argparse
-import atexit
 import json
 import os
-import shutil
 import signal
-import subprocess
 import sys
 import threading
-import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -26,12 +22,13 @@ from .wifi import HotspotWatcher
 from .alarm import Alarms, Speaker
 from .claude import ClaudeManager
 from .chat import ClaudeChat
+from .settings import KeepAwake, Settings
 
 WEB = Path(__file__).parent / "web"
 DEFAULT_CONFIG = "/etc/camrec.json"
 
 
-def make_handler(cam, alarms, claude, chat, claude_allowed, index_html):
+def make_handler(cam, alarms, claude, chat, claude_allowed, index_html, settings=None, extra_status=None):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -60,7 +57,12 @@ def make_handler(cam, alarms, claude, chat, claude_allowed, index_html):
                     if q.get("live"):
                         cam.touch()
                     since = float(q["imu_since"][0]) if q.get("imu_since") else None
-                    return self._send(200, cam.status(since))
+                    st = cam.status(since)
+                    if extra_status:
+                        st.update(extra_status())
+                    return self._send(200, st)
+                if u.path == "/api/settings":
+                    return self._send(200, settings.values)
                 if u.path == "/api/color.jpg":
                     cam.touch()
                     w = min(max(int(q.get("w", ["640"])[0]), 160), 1280)
@@ -95,6 +97,13 @@ def make_handler(cam, alarms, claude, chat, claude_allowed, index_html):
             n = int(self.headers.get("Content-Length") or 0)
             body = self.rfile.read(n) if n else b""
             try:
+                if u.path == "/api/settings":  # nur lokal (Tray) oder aus dem Hotspot (Webapp)
+                    if not claude_allowed(self.client_address[0]):
+                        return self._send(403, {"error": "Einstellungen nur lokal oder aus dem Hotspot"})
+                    try:
+                        return self._send(200, settings.update(json.loads(body or b"{}")))
+                    except ValueError as ex:
+                        return self._send(400, {"error": str(ex)})
                 if u.path.startswith("/api/claude/"):
                     if not claude_allowed(self.client_address[0]):
                         return self._send(403, {"error": "Claude nur aus dem Handy-Hotspot erreichbar"})
@@ -147,23 +156,6 @@ def make_handler(cam, alarms, claude, chat, claude_allowed, index_html):
     return Handler
 
 
-def keep_awake():
-    """Blockiert Ruhezustand, Leerlauf und Deckel-Schalter, solange der Dienst läuft (Laptop im Rucksack)."""
-    if shutil.which("systemd-inhibit") is None:
-        log("Warnung: systemd-inhibit fehlt – Laptop kann beim Zuklappen einschlafen")
-        return None
-    p = subprocess.Popen(["systemd-inhibit", "--what=sleep:idle:handle-lid-switch", "--who=camrec",
-                          "--why=Helmkamera bereit", "--mode=block", "sleep", "infinity"],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-    time.sleep(0.5)
-    if p.poll() is not None:
-        log("Warnung: Ruhezustand konnte nicht blockiert werden:", p.stderr.read().decode().strip())
-        return None
-    atexit.register(p.terminate)
-    log("Ruhezustand und Deckel-Schalter blockiert")
-    return p
-
-
 def load_config(path, args):
     cfg = {}
     p = Path(path)
@@ -192,14 +184,16 @@ def main():
     ap.add_argument("--allow-sleep", action="store_true", help="Ruhezustand nicht blockieren (zum Testen)")
     args = ap.parse_args()
     cfg = load_config(args.config, args)
-    log(f"{cfg['cam_id']}: Daten -> {cfg['data_dir']}, Port {cfg['port']}")
-
-    if not args.allow_sleep:
-        keep_awake()
+    Path(cfg["data_dir"]).expanduser().mkdir(parents=True, exist_ok=True)
+    settings = Settings(cfg)
+    log(f"{cfg['cam_id']}: Daten -> {cfg['data_dir']}, Port {cfg['port']}, Einstellungen {settings.values}")
+    if args.allow_sleep:
+        settings.values["keep_awake"] = "never"
     if args.no_sound:
-        cfg["sound"] = False
+        settings.values["sound"] = cfg["sound"] = False
     alarms = Alarms(Speaker(cfg))
     cam = CameraService(cfg, alarms)
+    awake = KeepAwake(settings, cam)
     index_html = (WEB / "index.html").read_text().replace("{{CAM_ID}}", cfg["cam_id"])
     claude = ClaudeManager(cfg["cam_id"])
     chat = ClaudeChat(cfg["cam_id"], cfg["data_dir"])
@@ -212,15 +206,33 @@ def main():
         w = wifi_ref.get("w")
         return w is not None and w.in_hotspot(ip)
 
+    def extra_status():
+        w = wifi_ref.get("w")
+        return {"settings": settings.values, "keep_awake_active": awake.active, "keep_awake_error": awake.error,
+                "hotspot": {"ssid": w.ssid, "connected": w.device is not None, "ip": w.ip} if w else None}
+
     srv = ThreadingHTTPServer(("0.0.0.0", int(cfg["port"])),
-                              make_handler(cam, alarms, claude, chat, claude_allowed, index_html))
+                              make_handler(cam, alarms, claude, chat, claude_allowed, index_html, settings,
+                                           extra_status))
     srv.daemon_threads = True
     spoken_id = f"Kamera {cfg['cam_id'][3:]}" if cfg["cam_id"].startswith("CAM") else cfg["cam_id"]
     if not alarms.is_active("crash"):
         alarms.speaker.say("info", f"{spoken_id} bereit.")
-    wifi = None if args.no_wifi or not cfg.get("auto_hotspot", True) else HotspotWatcher(
+    wifi = None if args.no_wifi else HotspotWatcher(
         cfg["cam_id"], on_connect=lambda: alarms.speaker.say("info", "Mit dem Handy verbunden."))
+    if wifi is not None:
+        wifi.enabled = bool(settings.values["auto_hotspot"])
     wifi_ref["w"] = wifi
+
+    def apply(changed):
+        sp = alarms.speaker
+        sp.enabled, sp.volume, sp.info = (bool(settings.values["sound"]), int(settings.values["sound_volume"]),
+                                          bool(settings.values["sound_info"]))
+        if wifi is not None:
+            wifi.enabled = bool(settings.values["auto_hotspot"])
+        if "sound" in changed and settings.values["sound"]:
+            sp.say("info", "Ton an.")
+    settings.listeners.append(apply)
     if not args.no_mdns:
         MdnsPublisher(cfg["cam_id"], int(cfg["port"]), ip_source=(lambda: wifi.ip) if wifi else None)
 
@@ -241,6 +253,7 @@ def main():
         claude.shutdown()
         chat.shutdown()
         cam.shutdown(clean=clean["v"])
+        awake.stop()
         log("Beendet")
     return 0
 

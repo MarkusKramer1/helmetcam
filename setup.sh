@@ -38,7 +38,8 @@ sudo -v   # Passwort einmal am Anfang abfragen
 step "1/7 Pakete installieren"
 sudo apt-get update -qq
 PKGS=(ffmpeg python3-venv python3-pip avahi-daemon avahi-utils network-manager curl vainfo pciutils
-      espeak-ng alsa-utils)
+      espeak-ng alsa-utils
+      python3-gi gir1.2-ayatanaappindicator3-0.1 gnome-shell-extension-appindicator libnotify-bin)
 GPUS="$(lspci -nn 2>/dev/null | grep -Ei 'vga|3d|display' || true)"
 if grep -q '\[8086:' <<<"$GPUS"; then
   # non-free-Treiber kann HEVC kodieren; liegt in multiverse, sonst freie Variante
@@ -190,6 +191,20 @@ RestartSec=3
 WantedBy=multi-user.target
 EOF
 sudo ln -sf "$REPO/tools/camrec" /usr/local/bin/camrec
+
+# Tray-Symbol in der Desktop-Leiste (startet bei jeder Anmeldung; auch im App-Menü als "Helmkamera")
+TRAY_DESKTOP="[Desktop Entry]
+Type=Application
+Name=Helmkamera $ID
+Comment=Status und Einstellungen der Helmkamera
+Exec=/usr/bin/python3 $REPO/tray/camrec_tray.py
+Icon=$REPO/tray/icons/camrec-preview.svg
+Terminal=false
+Categories=Utility;
+X-GNOME-Autostart-enabled=true"
+mkdir -p "$HOME/.config/autostart" "$HOME/.local/share/applications"
+echo "$TRAY_DESKTOP" > "$HOME/.config/autostart/camrec-tray.desktop"
+echo "$TRAY_DESKTOP" > "$HOME/.local/share/applications/camrec-tray.desktop"
 sudo systemctl daemon-reload
 sudo systemctl enable camrec >/dev/null 2>&1
 sudo systemctl restart camrec
@@ -212,6 +227,13 @@ else
   echo "            Abhilfe: LID_IGNORE=1 ./setup.sh $ID  (Deckel-Schalter dauerhaft ignorieren)"
 fi
 
+# Tray-Symbol gleich starten, falls eine Desktop-Sitzung läuft
+if [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then
+  pkill -f "[c]amrec_tray.py" 2>/dev/null || true
+  setsid -f /usr/bin/python3 "$REPO/tray/camrec_tray.py" >/dev/null 2>&1 || true
+  echo "   Tray-Symbol: gestartet (oben rechts in der Leiste)"
+fi
+
 cat <<EOF
 
 Fertig – $ID ist eingerichtet.
@@ -221,6 +243,7 @@ Fertig – $ID ist eingerichtet.
   Aufnahmen:      $DATA_DIR
   Befehle:        camrec status | start | stop | log | update
   Fernwartung:    Webapp, Tab "Claude" (einmal anmelden, dann direkt mit Claude schreiben)
+  Am Laptop:      Tray-Symbol oben rechts (Status, Aufnahme, Einstellungen)
 
 Der Dienst startet automatisch beim Booten. Laptop zuklappen, in den Rucksack, im Handy die Webapp öffnen.
 EOF

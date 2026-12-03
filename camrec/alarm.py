@@ -61,6 +61,7 @@ class Speaker:
     def __init__(self, cfg):
         self.enabled = bool(cfg.get("sound", True))
         self.volume = int(cfg.get("sound_volume", 100))  # 0 = Lautstärke nicht anfassen
+        self.info = bool(cfg.get("sound_info", True))    # False: nur Warnungen/Alarme ansagen
         # MBROLA-Stimme (Paket mbrola-de6) klingt deutlich natürlicher als die Standardstimme von espeak-ng
         self.voice = cfg.get("sound_voice") or ("mb-de6" if os.path.exists("/usr/share/mbrola/de6") else "de")
         self.speed = int(cfg.get("sound_speed", 140))  # Wörter/min (espeak-Standard 175)
@@ -70,13 +71,12 @@ class Speaker:
         self._alsa_dev = None
         if not self.state["speech"]:
             log("espeak-ng fehlt – Meldungen nur als Ton (sudo apt install espeak-ng)")
-        if self.enabled:
-            threading.Thread(target=self._loop, daemon=True, name="speaker").start()
+        threading.Thread(target=self._loop, daemon=True, name="speaker").start()
 
     # ------------------------------------------------------------------ öffentlich
     def say(self, level, text=None):
         """level: chime | info | warn | crit. Nicht blockierend."""
-        if not self.enabled:
+        if not self.enabled or (level in ("info", "chime") and not self.info):
             return
         try:
             self.q.put_nowait((level, text))
