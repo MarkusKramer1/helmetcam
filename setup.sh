@@ -74,7 +74,8 @@ sudo nmcli connection add type wifi con-name "camrec-$ID" ssid "$ID" \
   wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$PSK" \
   connection.autoconnect yes connection.autoconnect-priority 100 connection.autoconnect-retries 0 \
   802-11-wireless.powersave 2 >/dev/null
-echo "   Verbindung camrec-$ID angelegt (SSID $ID, Passwort $PSK, Vorrang vor anderen WLANs)"
+echo "   Verbindung camrec-$ID angelegt (SSID $ID, Passwort $PSK). Der Dienst wechselt auf den Hotspot,"
+echo "   sobald er in Reichweite ist – auch weg von einem anderen WLAN."
 
 # ---------------------------------------------------------------------------------------------------
 step "5/7 Konfiguration (/etc/camrec.json)"
@@ -93,13 +94,16 @@ EOF
 cat /etc/camrec.json | sed 's/^/   /'
 
 # ---------------------------------------------------------------------------------------------------
-step "6/7 Ruhezustand: Erlaubnis für den Dienst (polkit)"
+step "6/7 Erlaubnisse für den Dienst (polkit: Ruhezustand blockieren, WLAN wechseln)"
 # Ein Dienst ohne Anmeldesitzung darf den Deckel-Schalter sonst nicht blockieren.
 if [[ -d /etc/polkit-1/rules.d ]]; then
   sudo tee /etc/polkit-1/rules.d/50-camrec.rules >/dev/null <<EOF
-// camrec: Helmkamera-Dienst darf Ruhezustand/Deckel-Schalter blockieren
+// camrec: Helmkamera-Dienst darf Ruhezustand/Deckel-Schalter blockieren und auf den Hotspot wechseln
 polkit.addRule(function(action, subject) {
-  if (action.id.indexOf("org.freedesktop.login1.inhibit-") == 0 && subject.user == "$USER_NAME") {
+  if (subject.user == "$USER_NAME" &&
+      (action.id.indexOf("org.freedesktop.login1.inhibit-") == 0 ||
+       action.id == "org.freedesktop.NetworkManager.network-control" ||
+       action.id == "org.freedesktop.NetworkManager.wifi.scan")) {
     return polkit.Result.YES;
   }
 });
@@ -110,7 +114,7 @@ if [[ -d /etc/polkit-1/localauthority ]]; then   # ältere polkit-Versionen (Ubu
   sudo tee /etc/polkit-1/localauthority/50-local.d/50-camrec.pkla >/dev/null <<EOF
 [camrec inhibit]
 Identity=unix-user:$USER_NAME
-Action=org.freedesktop.login1.inhibit-*
+Action=org.freedesktop.login1.inhibit-*;org.freedesktop.NetworkManager.network-control;org.freedesktop.NetworkManager.wifi.scan
 ResultAny=yes
 ResultInactive=yes
 ResultActive=yes

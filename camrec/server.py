@@ -22,6 +22,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from .camera import CameraService, CamError, MdnsPublisher, log
+from .wifi import HotspotWatcher
 
 WEB = Path(__file__).parent / "web"
 DEFAULT_CONFIG = "/etc/camrec.json"
@@ -143,6 +144,7 @@ def main():
     ap.add_argument("--data-dir", dest="data_dir")
     ap.add_argument("--port", type=int)
     ap.add_argument("--no-mdns", action="store_true")
+    ap.add_argument("--no-wifi", action="store_true", help="nicht selbst auf den Hotspot wechseln")
     ap.add_argument("--allow-sleep", action="store_true", help="Ruhezustand nicht blockieren (zum Testen)")
     args = ap.parse_args()
     cfg = load_config(args.config, args)
@@ -154,8 +156,9 @@ def main():
     index_html = (WEB / "index.html").read_text().replace("{{CAM_ID}}", cfg["cam_id"])
     srv = ThreadingHTTPServer(("0.0.0.0", int(cfg["port"])), make_handler(cam, index_html))
     srv.daemon_threads = True
+    wifi = None if args.no_wifi or not cfg.get("auto_hotspot", True) else HotspotWatcher(cfg["cam_id"])
     if not args.no_mdns:
-        MdnsPublisher(cfg["cam_id"], int(cfg["port"]))
+        MdnsPublisher(cfg["cam_id"], int(cfg["port"]), ip_source=(lambda: wifi.ip) if wifi else None)
 
     def stop(*_):
         log("Beende ...")

@@ -587,8 +587,9 @@ class CameraService:
 class MdnsPublisher:
     """Veröffentlicht <cam_id>.local per avahi auf der aktuellen IP (ohne den Rechnernamen zu ändern)."""
 
-    def __init__(self, cam_id, port):
+    def __init__(self, cam_id, port, ip_source=None):
         self.name = f"{cam_id.lower()}.local"
+        self.ip_source = ip_source  # z. B. IP im Hotspot-Netz; Vorrang vor der Standardroute
         self.cam_id, self.port = cam_id, port
         self.proc = self.svc = None
         self.ip = None
@@ -612,7 +613,7 @@ class MdnsPublisher:
     def _loop(self):
         while True:
             try:
-                ip = self.current_ip()
+                ip = (self.ip_source() if self.ip_source else None) or self.current_ip()
                 if not self.disabled and (ip != self.ip or (self.proc and self.proc.poll() is not None)):
                     self._kill()
                     self.ip = ip

@@ -50,7 +50,8 @@ Optionen: `PSK=anderesPasswort ./setup.sh CAM3`, `PORT=8080 …`, `DATA_DIR=/med
 1. **Handy-Hotspot einschalten**: Name `CAM3`, Passwort `CAM3CAM3`.
    iPhone: Einstellungen → Allgemein → Info → Name = `CAM3`; beim Hotspot „Kompatibilität maximieren“ an.
 2. **Kamera** per USB-3-Kabel anstecken (blauer Port / SS-Symbol), Laptop einschalten bzw. aufwecken,
-   zuklappen, in den Rucksack. Der Laptop verbindet sich von selbst.
+   zuklappen, in den Rucksack. Der Laptop verbindet sich von selbst, auch aus einem anderen WLAN heraus
+   (der Dienst prüft alle 15 s, ob der Hotspot sichtbar ist).
 3. Im Handy-Browser **`cam3.local`** öffnen → Vorschau prüfen (AprilTag, Tiefe, IMU) → **Aufnahme starten**.
 4. Unterwegs: **⚑ Marke** setzt eine Zeitmarke. Die Seite darf geschlossen werden, die Aufnahme läuft weiter.
 5. **Aufnahme stoppen** in der Webapp. Daten liegen in `~/camrec_data/CAM3_<datum>_<zeit>/`.
