@@ -60,9 +60,14 @@ python3 -m venv "$REPO/.venv"
 
 # ---------------------------------------------------------------------------------------------------
 step "3/7 Kamerazugriff (udev)"
-sudo install -m 644 "$REPO/system/99-realsense-libusb.rules" /etc/udev/rules.d/
+# eigener Dateiname: eine vorhandene offizielle librealsense-Regel (99-realsense-libusb.rules) bleibt unangetastet
+sudo install -m 644 "$REPO/system/99-camrec-realsense.rules" /etc/udev/rules.d/
 sudo udevadm control --reload-rules
-sudo udevadm trigger --subsystem-match=usb || true
+# auch für eine schon eingesteckte Kamera anwenden (USB, Video, IMU)
+sudo udevadm trigger --action=add --attr-match=idVendor=8086 || true
+sudo udevadm trigger --action=add --subsystem-match=iio || true
+sudo udevadm trigger --action=add --subsystem-match=hid || true
+sudo udevadm settle || true
 
 # ---------------------------------------------------------------------------------------------------
 step "4/7 WLAN: Handy-Hotspot \"$ID\""

@@ -3,7 +3,7 @@
 set -euo pipefail
 sudo systemctl disable --now camrec 2>/dev/null || true
 sudo rm -f /etc/systemd/system/camrec.service /usr/local/bin/camrec /etc/camrec.json \
-  /etc/udev/rules.d/99-realsense-libusb.rules /etc/polkit-1/rules.d/50-camrec.rules \
+  /etc/udev/rules.d/99-camrec-realsense.rules /etc/polkit-1/rules.d/50-camrec.rules \
   /etc/polkit-1/localauthority/50-local.d/50-camrec.pkla /etc/systemd/logind.conf.d/50-camrec.conf
 sudo systemctl daemon-reload
 while read -r con; do

@@ -1,0 +1,9 @@
+# Intel RealSense (Vendor 8086, Produkt-IDs 0Bxx, z. B. D455 = 0b5c): Zugriff ohne root für pyrealsense2.
+# Nach den offiziellen librealsense-Regeln (config/99-realsense-libusb.rules, Apache-2.0).
+# Wichtig für die IMU: Die Kamera meldet sie als HID-Sensoren (accel_3d / gyro_3d, IIO). Deren Schalter unter /sys
+# (scan_elements/*_en, buffer/enable) gehören sonst root – ohne das chmod fehlt die IMU, spätestens nach dem
+# Wiedereinstecken des Kabels ("Failed to open scan_element ... Permission denied").
+SUBSYSTEMS=="usb", ATTRS{idVendor}=="8086", ATTRS{idProduct}=="0b*", MODE:="0666", GROUP:="plugdev"
+SUBSYSTEM=="video4linux", ATTRS{idVendor}=="8086", ATTRS{idProduct}=="0b*", MODE:="0666", GROUP:="plugdev"
+KERNEL=="iio*", ATTRS{idVendor}=="8086", ATTRS{idProduct}=="0b*", MODE:="0666", GROUP:="plugdev", RUN+="/bin/sh -c 'chmod -R a+rwX /sys/%p'"
+DRIVER=="hid_sensor*", ATTRS{idVendor}=="8086", ATTRS{idProduct}=="0b*", RUN+="/bin/sh -c 'chmod -R a+rwX /sys/%p'"
