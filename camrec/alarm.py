@@ -61,7 +61,9 @@ class Speaker:
     def __init__(self, cfg):
         self.enabled = bool(cfg.get("sound", True))
         self.volume = int(cfg.get("sound_volume", 100))  # 0 = Lautstärke nicht anfassen
-        self.voice = cfg.get("sound_voice", "de")
+        # MBROLA-Stimme (Paket mbrola-de6) klingt deutlich natürlicher als die Standardstimme von espeak-ng
+        self.voice = cfg.get("sound_voice") or ("mb-de6" if os.path.exists("/usr/share/mbrola/de6") else "de")
+        self.speed = int(cfg.get("sound_speed", 140))  # Wörter/min (espeak-Standard 175)
         self.q = queue.Queue(maxsize=20)
         self.state = {"ok": None, "via": None, "error": None, "speech": shutil.which("espeak-ng") is not None}
         self._env = None
@@ -86,7 +88,8 @@ class Speaker:
         if not text or not self.state["speech"]:
             return None
         with tempfile.NamedTemporaryFile(suffix=".wav") as f:
-            r = subprocess.run(["espeak-ng", "-v", self.voice, "-s", "155", "-a", "200", "-w", f.name, text],
+            r = subprocess.run(["espeak-ng", "-v", self.voice, "-s", str(self.speed), "-g", "6", "-a", "200",
+                                "-w", f.name, text],
                                capture_output=True, timeout=20)
             if r.returncode != 0:
                 return None
@@ -176,17 +179,24 @@ class Speaker:
         return restore
 
     def _play(self, wav, loud):
+        # als Datei übergeben: pw-play liest von stdin rohe 48-kHz-Daten und ignoriert den WAV-Kopf (-> doppelt so schnell)
+        with tempfile.NamedTemporaryFile(suffix=".wav") as f:
+            f.write(wav)
+            f.flush()
+            return self._play_file(f.name, loud)
+
+    def _play_file(self, path, loud):
         errors = []
         env = self._session_env()
         if env is not None:
-            player = ["pw-play", "-"] if shutil.which("pw-play") else ["paplay"] if shutil.which("paplay") else None
+            player = "pw-play" if shutil.which("pw-play") else "paplay" if shutil.which("paplay") else None
             if player:
                 restore = self._volume_pw(env) if loud else (lambda: None)
                 try:
-                    r = subprocess.run(player, input=wav, capture_output=True, env=env, timeout=60)
+                    r = subprocess.run([player, path], capture_output=True, env=env, timeout=60)
                     if r.returncode == 0:
                         return "pipewire"
-                    errors.append(f"{player[0]}: {r.stderr.decode(errors='replace').strip()[:120]}")
+                    errors.append(f"{player}: {r.stderr.decode(errors='replace').strip()[:120]}")
                 finally:
                     restore()
         if self._alsa_dev is None:
@@ -195,7 +205,7 @@ class Speaker:
             card, dev = self._alsa_dev
             restore = self._volume_alsa(card) if loud else (lambda: None)
             try:
-                r = subprocess.run(["aplay", "-q", "-D", dev, "-"], input=wav, capture_output=True, timeout=60)
+                r = subprocess.run(["aplay", "-q", "-D", dev, path], capture_output=True, timeout=60)
                 if r.returncode == 0:
                     return "alsa " + dev
                 errors.append(f"aplay {dev}: {r.stderr.decode(errors='replace').strip()[:120]}")

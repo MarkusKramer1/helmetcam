@@ -51,6 +51,9 @@ if grep -q '\[8086:' <<<"$GPUS"; then
 fi
 if grep -q '\[1002:' <<<"$GPUS"; then PKGS+=(mesa-va-drivers); fi
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${PKGS[@]}" >/dev/null
+# natürlichere deutsche Stimme für die Ansagen (liegt in multiverse; ohne sie spricht espeak-ng selbst)
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq mbrola-de6 >/dev/null 2>&1 ||
+  echo "   Hinweis: mbrola-de6 nicht installierbar (multiverse aus?) – Ansagen mit Standardstimme"
 echo "GPU(s):"; sed 's/^/   /' <<<"$GPUS"
 
 # ---------------------------------------------------------------------------------------------------
