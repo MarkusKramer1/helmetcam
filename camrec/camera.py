@@ -78,6 +78,8 @@ class CameraService:
         self.last_client = 0.0
         self._starting = False
         self._last_attempt = 0.0
+        self._cb_err = ("", 0.0)
+        self.cam_lock = threading.Lock()   # serialisiert Kamera an/aus (nie self.lock darin anfordern)
 
         # vom Callback befüllt
         self.latest = {}                 # "color"/"depth" -> (format, w, h, bytes, t_ms)
@@ -110,6 +112,12 @@ class CameraService:
 
     # ------------------------------------------------------------------ Kamera
     def _start_camera(self):
+        with self.cam_lock:
+            if self.pipe is not None:
+                return
+            self._start_camera_locked()
+
+    def _start_camera_locked(self):
         ctx = rs.context()
         devs = ctx.query_devices()
         if len(devs) == 0:
@@ -170,19 +178,19 @@ class CameraService:
         except Exception:
             pipe.stop()
             raise
-        with self.lock:
-            self.pipe, self.profile, self.device, self.color_fmt = pipe, profile, info, color_fmt
+        self.device, self.color_fmt, self.profile = info, color_fmt, profile
+        self.pipe = pipe
         log(f"Kamera an: {info.get('name')} SN {info.get('serial_number')} USB {usb}")
 
     def _stop_camera(self):
-        with self.lock:
+        with self.cam_lock:
             pipe, self.pipe, self.profile = self.pipe, None, None
-        if pipe is not None:
-            try:
-                pipe.stop()
-            except Exception as ex:
-                log("pipe.stop:", ex)
-            log("Kamera aus")
+            if pipe is not None:
+                try:
+                    pipe.stop()
+                except Exception as ex:
+                    log("pipe.stop:", ex)
+                log("Kamera aus")
 
     def _callback(self, frame):
         try:
@@ -199,12 +207,13 @@ class CameraService:
                     if self._last_no.get(key) == no:
                         continue
                     self._last_no[key] = no
-                    data = np.asanyarray(f.get_data()).tobytes()
-                    t_ms = f.get_timestamp()
+                    vf = f.as_video_frame()
+                    data = np.asanyarray(vf.get_data()).tobytes()
+                    t_ms = vf.get_timestamp()
                     w = writers.get(key)
                     if w is not None:
                         w.put(no, t_ms, data)
-                    self.latest[key] = (f.get_profile().format(), f.get_width(), f.get_height(), data, t_ms)
+                    self.latest[key] = (vf.get_profile().format(), vf.get_width(), vf.get_height(), data, t_ms)
                     if key == "depth" or ref is None:
                         ref = (no, t_ms)
                 if ref is not None:
@@ -224,8 +233,11 @@ class CameraService:
                     iw.add(kind, t_ms, v.x, v.y, v.z)
                 self.imu[kind].append((t_ms / 1000.0, v.x, v.y, v.z))
                 self.counts[kind] += 1
-        except Exception as ex:  # Callback darf nie werfen
-            log("callback:", ex)
+        except Exception as ex:  # Callback darf nie werfen; gleiche Meldung höchstens alle 10 s
+            msg, now = str(ex), time.monotonic()
+            if msg != self._cb_err[0] or now - self._cb_err[1] > 10:
+                self._cb_err = (msg, now)
+                log("callback:", msg)
 
     def touch(self):
         """Webseite ist offen -> Kamera (im Hintergrund) einschalten."""
@@ -303,7 +315,8 @@ class CameraService:
         ev.write("host_time_unix_s,device_time_s,label\n")
         imu_writer = enc.ImuWriter(out)
         self.rec = {"dir": out, "name": name, "t0": time.time(), "mono0": time.monotonic(), "writers": writers,
-                    "imu": imu_writer, "codec": codec, "events": ev, "n_events": 0, "size": 0}
+                    "imu": imu_writer, "codec": codec, "events": ev, "n_events": 0, "size": 0,
+                    "dropped0": self.dropped}
         self._imu_writer = imu_writer
         self._writers = writers
         self.state, self.message = "recording", ""
@@ -374,7 +387,7 @@ class CameraService:
             summary = {"reason": reason, "duration_s": round(dur, 1), "size_bytes": size,
                        "frames": {k: w.n for k, w in rec["writers"].items()},
                        "encoder_dropped": {k: w.dropped for k, w in rec["writers"].items()},
-                       "camera_dropped": self.dropped, "events": rec["n_events"],
+                       "camera_dropped": self.dropped - rec["dropped0"], "events": rec["n_events"],
                        "depth_roundtrip_check": rec["codec"].stats()}
             mp = rec["dir"] / "meta.json"
             meta = json.loads(mp.read_text())
@@ -527,6 +540,7 @@ class CameraService:
                 "remaining_min": round((du.free / 1e9 - self.min_free_gb) * 1000 / rate / 60) if rate else None,
                 "events": rec["n_events"],
                 "encoder_dropped": sum(w.dropped for w in rec["writers"].values()),
+                "camera_dropped": self.dropped - rec["dropped0"],
             }
         # IMU seit dem letzten Abruf, ausgedünnt auf ~50 Hz
         imu = {}
