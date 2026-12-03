@@ -23,12 +23,13 @@ from urllib.parse import parse_qs, urlparse
 
 from .camera import CameraService, CamError, MdnsPublisher, log, web_name
 from .wifi import HotspotWatcher
+from .alarm import Alarms, Speaker
 
 WEB = Path(__file__).parent / "web"
 DEFAULT_CONFIG = "/etc/camrec.json"
 
 
-def make_handler(cam, index_html):
+def make_handler(cam, alarms, index_html):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -91,7 +92,12 @@ def make_handler(cam, index_html):
                     cam.stop_recording("über Webapp gestoppt")
                 elif u.path == "/api/mark":
                     k = cam.mark(q.get("label", [None])[0])
+                    alarms.speaker.say("chime")
                     return self._send(200, {"ok": True, "events": k})
+                elif u.path == "/api/ack":
+                    alarms.ack()
+                elif u.path == "/api/soundtest":
+                    alarms.speaker.say("warn", f"Tontest. Kamera {cam.cam_id[3:] or cam.cam_id}.")
                 else:
                     return self._send(404, {"error": "unbekannt"})
                 self._send(200, {"ok": True, "status": cam.status()})
@@ -145,6 +151,7 @@ def main():
     ap.add_argument("--port", type=int)
     ap.add_argument("--no-mdns", action="store_true")
     ap.add_argument("--no-wifi", action="store_true", help="nicht selbst auf den Hotspot wechseln")
+    ap.add_argument("--no-sound", action="store_true", help="keine Töne/Ansagen")
     ap.add_argument("--allow-sleep", action="store_true", help="Ruhezustand nicht blockieren (zum Testen)")
     args = ap.parse_args()
     cfg = load_config(args.config, args)
@@ -152,15 +159,25 @@ def main():
 
     if not args.allow_sleep:
         keep_awake()
-    cam = CameraService(cfg)
+    if args.no_sound:
+        cfg["sound"] = False
+    alarms = Alarms(Speaker(cfg))
+    cam = CameraService(cfg, alarms)
     index_html = (WEB / "index.html").read_text().replace("{{CAM_ID}}", cfg["cam_id"])
-    srv = ThreadingHTTPServer(("0.0.0.0", int(cfg["port"])), make_handler(cam, index_html))
+    srv = ThreadingHTTPServer(("0.0.0.0", int(cfg["port"])), make_handler(cam, alarms, index_html))
     srv.daemon_threads = True
-    wifi = None if args.no_wifi or not cfg.get("auto_hotspot", True) else HotspotWatcher(cfg["cam_id"])
+    spoken_id = f"Kamera {cfg['cam_id'][3:]}" if cfg["cam_id"].startswith("CAM") else cfg["cam_id"]
+    if not alarms.is_active("crash"):
+        alarms.speaker.say("info", f"{spoken_id} bereit.")
+    wifi = None if args.no_wifi or not cfg.get("auto_hotspot", True) else HotspotWatcher(
+        cfg["cam_id"], on_connect=lambda: alarms.speaker.say("info", "Mit dem Handy verbunden."))
     if not args.no_mdns:
         MdnsPublisher(cfg["cam_id"], int(cfg["port"]), ip_source=(lambda: wifi.ip) if wifi else None)
 
+    clean = {"v": False}
+
     def stop(*_):
+        clean["v"] = True
         log("Beende ...")
         threading.Thread(target=srv.shutdown, daemon=True).start()
 
@@ -171,7 +188,7 @@ def main():
     try:
         srv.serve_forever(poll_interval=0.5)
     finally:
-        cam.shutdown()
+        cam.shutdown(clean=clean["v"])
         log("Beendet")
     return 0
 

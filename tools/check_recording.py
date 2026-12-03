@@ -48,7 +48,11 @@ def main():
         gaps = int((dt > 1.5 * np.median(dt)).sum()) if len(dt) else 0
         print(f"  {key:5s}: {len(t)} Zeitstempel, {nv} Videobilder, {len(t) / (t[-1] - t[0]):.2f} fps, "
               f"Lücken {gaps} (max {dt.max() * 1000:.0f} ms)")
-        ok &= nv == len(t)
+        if nv != len(t):
+            if s:
+                ok = False
+            else:  # abgebrochene Aufnahme: Ende von CSV/Video nicht synchron, gelesen wird der gemeinsame Anfang
+                print(f"         Ende abgeschnitten: nutzbar sind die ersten {min(nv, len(t))} Bilder")
     for kind in ("gyro", "accel"):
         t, v = r.imu(kind)
         print(f"  {kind:5s}: {len(t)} Werte, {1 / np.median(np.diff(t)):.0f} Hz, max Lücke {np.diff(t).max() * 1000:.0f} ms")

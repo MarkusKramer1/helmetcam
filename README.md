@@ -63,6 +63,29 @@ Startet man eine Aufnahme ohne Handy: `camrec start` / `camrec stop` im Terminal
 die IP des Laptops nehmen (Hotspot-Einstellungen → verbundene Geräte, oder am Laptop `hostname -I`),
 alternativ Firefox oder eine mDNS-/Bonjour-Browser-App. Auf dem iPhone funktioniert `cam3-pc.local` direkt.
 
+## Töne und Alarme
+
+Der Laptop meldet sich über seine Lautsprecher (Ton + Ansage auf Deutsch), auch wenn er stumm geschaltet ist:
+Für Warnungen und Alarme wird kurz auf `sound_volume` (Standard 100 %) gestellt, danach zurück.
+
+| Ton | Wann |
+|---|---|
+| kurze Melodie + „Kamera 3 bereit“ | Dienst gestartet (nach dem Booten) |
+| kurze Melodie + „Mit dem Handy verbunden“ | Hotspot gefunden |
+| kurze Melodie + „Aufnahme läuft“ / „Aufnahme gestoppt“ | Start / Stopp |
+| einzelner Ton | Marke gesetzt |
+| **3 Pieptöne** + Warnung, alle 1–5 min wiederholt | Bildrate zu niedrig, IMU ohne Daten, Laptop kommt nicht hinterher (Bilder verworfen), Speicher < 10 min, Akku ≤ 15 % |
+| **Sirene** + Alarm, alle 20–30 s wiederholt | Kamera während der Aufnahme getrennt, Aufnahme vom Dienst gestoppt (Speicher voll, Encoder-Fehler, Akku ≤ 5 %), Dienst war abgestürzt |
+
+- **Behoben** → Ansage hört auf („Kamera wieder verbunden. Aufnahme läuft weiter.“).
+- **Quittieren** in der Webapp stoppt die Wiederholungen. Der Alarm bleibt sichtbar, bis er behoben ist.
+- **Absturz oder Hänger** des Dienstes: systemd startet ihn neu (Hänger nach 60 s). Eine laufende Aufnahme wird
+  als nächster Teil fortgesetzt.
+- **Webapp**: Alarme als rote Leiste, „Ton testen“-Knopf, Ton-Status. Antwortet der Laptop nicht mehr, zeigt die
+  Seite „Keine Verbindung zum Laptop“, piept und vibriert (Android). Das klappt nur bei offener Seite und
+  eingeschaltetem Bildschirm. Den Ton am Handy erlaubt der Browser erst nach einer Berührung der Seite.
+- Abschalten: `"sound": false` in `/etc/camrec.json`, dann `camrec restart`.
+
 ## Daten
 
 ```
@@ -106,6 +129,7 @@ camrec status | start | stop | mark [text] | list | log | restart | update | che
 | „Keine RealSense-Kamera gefunden“ | Kabel prüfen; `lsusb \| grep 8086:0b` |
 | `cam3-pc.local` lädt nicht | Laptop im Hotspot? (`nmcli -t -f NAME,DEVICE c show --active`), Android siehe oben |
 | Laptop schläft im Rucksack ein | `systemd-inhibit --list \| grep camrec` muss eine Zeile zeigen; sonst `LID_IGNORE=1 ./setup.sh CAM3` |
+| Kein Ton | Webapp → „Ton testen“; Ton-Status zeigt den Fehler. Ohne angemeldeten Benutzer geht der Ton direkt an ALSA (Gruppe `audio`, wird von `setup.sh` gesetzt) |
 | Log ansehen | `camrec log` bzw. `journalctl -u camrec` |
 
 Entfernen: `./uninstall.sh` (Aufnahmen bleiben erhalten).
@@ -114,6 +138,8 @@ Entfernen: `./uninstall.sh` (Aufnahmen bleiben erhalten).
 
 ```
 camrec/camera.py     Kameradienst: Zustände, Aufnahme, Wiederverbindung, Vorschau, mDNS-Name
+camrec/alarm.py      Töne, Sprachansagen, aktive Alarme
+camrec/wifi.py       Wechsel auf den Handy-Hotspot
 camrec/encoders.py   ffmpeg-Writer, Encoder-Erkennung, Disparitäts-Kodierung, IMU-CSV
 camrec/server.py     HTTP-Server + API (nur Standardbibliothek)
 camrec/web/          Webapp (eine HTML-Datei, keine externen Abhängigkeiten)
@@ -123,4 +149,4 @@ setup.sh             Einrichtung (Pakete, udev, WLAN, polkit, systemd)
 ```
 
 API: `GET /api/status`, `GET /api/color.jpg`, `GET /api/depth.jpg`, `GET /api/recordings`,
-`POST /api/start`, `POST /api/stop`, `POST /api/mark?label=…`.
+`POST /api/start`, `POST /api/stop`, `POST /api/mark?label=…`, `POST /api/ack`, `POST /api/soundtest`.

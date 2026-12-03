@@ -100,7 +100,7 @@ class StreamWriter:
                 continue
             self.csv.writerow([self.n, frame_no, f"{t_ms / 1000.0:.6f}", f"{host:.6f}"])
             self.n += 1
-            if self.n % 50 == 0:
+            if self.n % 15 == 0:  # ~1 s: nach einem Absturz fehlen höchstens so viele Zeitstempel
                 self.csv_file.flush()
 
     def close(self):

@@ -4,7 +4,8 @@
 #  - Pakete (ffmpeg, avahi, Video-Treiber passend zur GPU), Python-Umgebung (.venv)
 #  - Kamerazugriff ohne root (udev)
 #  - WLAN: verbindet sich automatisch mit dem Handy-Hotspot "CAM3" (Passwort "CAM3CAM3")
-#  - Dienst "camrec": startet beim Booten, Webapp unter http://cam3-pc.local, blockiert Ruhezustand/Deckel
+#  - Dienst "camrec": startet beim Booten, Webapp unter http://cam3-pc.local, blockiert Ruhezustand/Deckel,
+#    meldet Probleme laut über die Lautsprecher (Ton + Ansage)
 #
 # Erneut ausführbar (z. B. mit anderer ID). Als normaler Benutzer starten, nicht mit sudo.
 # Optionen per Umgebungsvariable: PSK=<passwort> PORT=<port> DATA_DIR=<ordner> LID_IGNORE=1
@@ -36,7 +37,8 @@ sudo -v   # Passwort einmal am Anfang abfragen
 # ---------------------------------------------------------------------------------------------------
 step "1/7 Pakete installieren"
 sudo apt-get update -qq
-PKGS=(ffmpeg python3-venv python3-pip avahi-daemon avahi-utils network-manager curl vainfo pciutils)
+PKGS=(ffmpeg python3-venv python3-pip avahi-daemon avahi-utils network-manager curl vainfo pciutils
+      espeak-ng alsa-utils)
 GPUS="$(lspci -nn 2>/dev/null | grep -Ei 'vga|3d|display' || true)"
 if grep -q '\[8086:' <<<"$GPUS"; then
   # non-free-Treiber kann HEVC kodieren; liegt in multiverse, sonst freie Variante
@@ -93,7 +95,9 @@ sudo tee /etc/camrec.json >/dev/null <<EOF
   "fps": 15,
   "min_free_gb": 5,
   "color_quality": 22,
-  "marker_size_m": 0.16
+  "marker_size_m": 0.16,
+  "sound": true,
+  "sound_volume": 100
 }
 EOF
 cat /etc/camrec.json | sed 's/^/   /'
@@ -139,7 +143,7 @@ fi
 # ---------------------------------------------------------------------------------------------------
 step "7/7 Dienst camrec"
 GROUPS_OK=""
-for g in video render plugdev; do getent group "$g" >/dev/null && GROUPS_OK+="$g "; done
+for g in video render plugdev audio; do getent group "$g" >/dev/null && GROUPS_OK+="$g "; done
 sudo tee /etc/systemd/system/camrec.service >/dev/null <<EOF
 [Unit]
 Description=RealSense-Helmkamera $ID (Webapp http://$NAME.local)
@@ -147,6 +151,10 @@ After=network-online.target avahi-daemon.service
 Wants=network-online.target avahi-daemon.service
 
 [Service]
+Type=notify
+NotifyAccess=main
+# hängt der Dienst (keine Lebenszeichen), wird er neu gestartet und setzt eine laufende Aufnahme fort
+WatchdogSec=60
 User=$USER_NAME
 WorkingDirectory=$REPO
 Environment=PYTHONUNBUFFERED=1
@@ -172,6 +180,12 @@ for _ in $(seq 40); do
   if curl -s -o /dev/null "http://localhost:$PORT/api/status"; then echo " ok"; break; fi
   echo -n "."; sleep 1
 done
+sleep 3
+if journalctl -u camrec -n 30 --no-pager -o cat 2>/dev/null | grep -q "Ton: Ausgabe"; then
+  echo "   Ton: ok ($(journalctl -u camrec -n 30 --no-pager -o cat | grep -o 'Ton: Ausgabe über .*' | tail -1 | sed 's/^Ton: Ausgabe über //'))"
+else
+  echo "   Ton: noch nicht bestätigt – in der Webapp \"Ton testen\" drücken"
+fi
 if systemd-inhibit --list --no-pager 2>/dev/null | grep -q camrec; then
   echo "   Ruhezustand/Deckel blockiert: ok"
 else

@@ -56,6 +56,15 @@
   td { padding: 5px 4px; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
   td:nth-child(n+2) { text-align: right; color: var(--mute); white-space: nowrap; }
   .off { opacity: .35; }
+  .alarms { margin-top: 10px; display: none; }
+  .alarm { padding: 10px 12px; border-radius: 10px; margin-top: 6px; font-weight: 700; }
+  .alarm.crit { background: var(--rec); color: #fff; animation: pulse 1.4s infinite; }
+  .alarm.warn { background: #5c4a00; color: var(--warn); }
+  .alarm.ack { animation: none; opacity: .75; }
+  .alarm small { display: block; font-weight: 400; opacity: .85; }
+  #btnAck { width: 100%; margin-top: 6px; padding: 12px; background: #3a3f47; }
+  .sound { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; font-size: 13px; }
+  .sound button { padding: 8px 12px; font-size: 13px; }
 </style>
 </head>
 <body>
@@ -65,6 +74,7 @@
   <div class="right"><div id="bat">Akku –</div><div id="disk">Speicher –</div></div>
 </header>
 <div id="msg" class="msg"></div>
+<div id="alarms" class="alarms"><div id="alarmList"></div><button id="btnAck">Alarm quittieren (Ansagen aus)</button></div>
 
 <div class="card">
   <div class="controls">
@@ -102,6 +112,8 @@
     <div><span>Encoder:</span> <b id="hE">–</b></div>
     <div style="grid-column: span 2"><span>Kamera:</span> <b id="hC">–</b></div>
   </div>
+  <div class="sound"><div><span style="color:var(--mute)">Ton am Laptop:</span> <b id="hS">–</b></div>
+    <button id="btnSound">Ton testen</button></div>
 </div>
 
 <div class="card">
@@ -112,7 +124,24 @@
 const $ = id => document.getElementById(id);
 const STATE_TXT = { idle: "Bereit", starting: "Startet …", preview: "Vorschau", recording: "● AUFNAHME",
                     reconnecting: "Verbinde neu …", error: "Fehler" };
-let st = null, imuSince = null, preview = true;
+let st = null, imuSince = null, preview = true, lastOk = Date.now(), lastBeep = 0;
+const seenAlarms = new Set();
+// Ton auf dem Handy (nur nach einer Berührung erlaubt) + Vibration (Android)
+let actx = null;
+document.addEventListener("pointerdown", () => {
+  try { actx = actx || new (window.AudioContext || window.webkitAudioContext)(); actx.resume(); } catch (e) {}
+}, { passive: true });
+function phoneAlert() {
+  if (navigator.vibrate) navigator.vibrate([300, 150, 300, 150, 300]);
+  if (!actx) return;
+  const t = actx.currentTime;
+  [0, 0.35, 0.7].forEach(dt => {
+    const o = actx.createOscillator(), g = actx.createGain();
+    o.frequency.value = 1000; o.connect(g); g.connect(actx.destination);
+    g.gain.setValueAtTime(0.0001, t + dt); g.gain.exponentialRampToValueAtTime(0.6, t + dt + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dt + 0.25); o.start(t + dt); o.stop(t + dt + 0.3);
+  });
+}
 const G = [], A = [];  // [t, x, y, z]
 const WIN = 5;          // s im Plot
 try { preview = localStorage.getItem("preview") !== "0"; } catch (e) {}
@@ -161,7 +190,21 @@ function render() {
   $("hD").textContent = s.dropped;
   $("hE").textContent = s.encoder + (r && r.encoder_dropped ? " (" + r.encoder_dropped + " verworfen)" : "");
   $("hC").textContent = s.camera && s.camera.name ? s.camera.name + " · USB " + s.camera.usb_type_descriptor + " · SN " + s.camera.serial_number : "–";
+  const snd = s.sound;
+  $("hS").textContent = !snd ? "aus" : snd.ok === false ? "FEHLER: " + snd.error : snd.ok ? "ok (" + snd.via + ")" + (snd.speech ? "" : ", ohne Sprache") : "noch nicht abgespielt";
+  $("hS").style.color = snd && snd.ok === false ? "var(--rec)" : "";
+  renderAlarms(s.alarms || []);
 }
+
+function renderAlarms(list, offline) {
+  if (offline) list = [{ key: "offline", level: "crit", text: offline, ack: false }];
+  $("alarms").style.display = list.length ? "block" : "none";
+  $("alarmList").innerHTML = list.map(a => '<div class="alarm ' + a.level + (a.ack ? " ack" : "") + '">' + a.text +
+    (a.since ? "<small>seit " + new Date(a.since * 1000).toLocaleTimeString().slice(0, 5) + (a.ack ? " · quittiert" : "") + "</small>" : "") + "</div>").join("");
+  $("btnAck").style.display = !offline && list.some(a => !a.ack) ? "block" : "none";
+  let fresh = false;
+  for (const a of list) if (a.level === "crit" && !a.ack && !seenAlarms.has(a.key + a.since)) { seenAlarms.add(a.key + a.since); fresh = true; }
+  if (fresh || (offline && Date.now() - lastBeep > 15000)) { lastBeep = Date.now(); phoneAlert(); }
 
 function addImu(list, buf) {
   for (const s of list) buf.push(s);
@@ -195,6 +238,7 @@ async function pollStatus() {
       addImu(st.imu.gyro, G); addImu(st.imu.accel, A);
       const last = st.imu.gyro.length ? st.imu.gyro[st.imu.gyro.length - 1][0] : null;
       if (last != null) imuSince = Math.max(last, st.imu.accel.length ? st.imu.accel[st.imu.accel.length - 1][0] : 0);
+      lastOk = Date.now();
       render();
       plot($("cg"), G, 0.5); plot($("ca"), A, 2);
       const g = G.slice(-25); const n = g.length ? g.reduce((a, s) => a + Math.hypot(s[1], s[2], s[3]), 0) / g.length : null;
@@ -202,6 +246,8 @@ async function pollStatus() {
       $("still").style.color = n == null ? "" : n < 0.05 ? "var(--ok)" : "var(--warn)";
     } catch (e) {
       $("state").textContent = "keine Verbindung"; $("state").className = "badge error";
+      const off = (Date.now() - lastOk) / 1000;
+      if (off > 4) renderAlarms([], "Keine Verbindung zum Laptop seit " + fmtT(off) + " – WLAN, Akku und Laptop prüfen");
     }
     await sleep(500);
   }
@@ -240,6 +286,8 @@ $("btnMark").onclick = async () => {
         setTimeout(() => $("btnMark").textContent = "⚑ Marke", 1500); if (navigator.vibrate) navigator.vibrate(60); }
   catch (e) { alert(e.message); }
 };
+$("btnAck").onclick = async () => { try { await api("/api/ack", { method: "POST" }); } catch (e) { alert(e.message); } };
+$("btnSound").onclick = async () => { try { await api("/api/soundtest", { method: "POST" }); } catch (e) { alert(e.message); } };
 $("recs").ontoggle = async () => {
   if (!$("recs").open) return;
   try {

@@ -20,8 +20,9 @@ def _nm(*args, timeout=10):
 
 
 class HotspotWatcher:
-    def __init__(self, cam_id, interval=15):
+    def __init__(self, cam_id, interval=15, on_connect=None):
         self.con = f"camrec-{cam_id}"
+        self.on_connect = on_connect
         self.interval = interval
         self.ssid = None
         self.ip = None          # IPv4 im Hotspot-Netz, solange verbunden
@@ -63,19 +64,26 @@ class HotspotWatcher:
         return any(s.replace("\\:", ":") == self.ssid for s in out.splitlines())
 
     def _loop(self):
+        was = self.device is not None
         while True:
             try:
-                self.device, self.ip = self._active()
-                if self.device:
-                    self._say(f"WLAN: mit Hotspot {self.ssid} verbunden ({self.device}, {self.ip})")
-                elif self._visible():
-                    self._say(f"WLAN: Hotspot {self.ssid} in Reichweite – verbinde")
-                    _nm("--wait", "30", "connection", "up", self.con, timeout=40)
-                    self.device, self.ip = self._active()
-                    if self.device:
-                        self._say(f"WLAN: mit Hotspot {self.ssid} verbunden ({self.device}, {self.ip})")
-                else:
-                    self._say(f"WLAN: Hotspot {self.ssid} nicht in Reichweite")
+                self._step()
             except Exception as ex:
                 self._say(f"WLAN: {ex}")
+            now = self.device is not None
+            if now and not was and self.on_connect:
+                self.on_connect()
+            was = now
             time.sleep(self.interval)
+
+    def _step(self):
+        self.device, self.ip = self._active()
+        if not self.device:
+            if not self._visible():
+                self._say(f"WLAN: Hotspot {self.ssid} nicht in Reichweite")
+                return
+            self._say(f"WLAN: Hotspot {self.ssid} in Reichweite – verbinde")
+            _nm("--wait", "30", "connection", "up", self.con, timeout=40)
+            self.device, self.ip = self._active()
+        if self.device:
+            self._say(f"WLAN: mit Hotspot {self.ssid} verbunden ({self.device}, {self.ip})")

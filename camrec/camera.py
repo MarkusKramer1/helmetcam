@@ -11,6 +11,7 @@ Zustände:
 """
 import csv
 import json
+import os
 import shutil
 import socket
 import subprocess
@@ -31,6 +32,8 @@ COLOR_W, COLOR_H = 1280, 800   # D455-Maximum Farbe
 DEPTH_W, DEPTH_H = 1280, 720   # D455-Maximum Tiefe (Z16)
 IDLE_TIMEOUT_S = 30            # Kamera aus, wenn so lange niemand zuschaut und nicht aufgenommen wird
 STALL_S = 3.0                  # so lange ohne Bild -> Kamera gilt als getrennt
+RESUME_MAX_AGE_S = 600         # nach einem Absturz nur so frische Aufnahmen automatisch fortsetzen
+BATTERY_WARN, BATTERY_STOP = 15, 5   # % beim Entladen: warnen / Aufnahme sauber beenden
 
 
 class CamError(Exception):
@@ -48,6 +51,36 @@ def dir_size(path):
         return 0
 
 
+def sd_notify(msg):
+    """systemd benachrichtigen (Type=notify, WatchdogSec): hängt der Dienst, startet systemd ihn neu."""
+    addr = os.environ.get("NOTIFY_SOCKET")
+    if not addr:
+        return
+    if addr.startswith("@"):
+        addr = "\0" + addr[1:]
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+            s.sendto(msg.encode(), addr)
+    except OSError:
+        pass
+
+
+class _NoAlarms:
+    """Ersatz ohne Ton (Tests, Skripte)."""
+    class speaker:
+        state = None
+
+        @staticmethod
+        def say(*a, **k):
+            pass
+
+    def raise_(self, *a, **k): pass
+    def clear(self, *a, **k): pass
+    def tick(self): pass
+    def ack(self): pass
+    def list(self): return []
+
+
 def battery():
     for b in sorted(Path("/sys/class/power_supply").glob("BAT*")):
         try:
@@ -58,8 +91,9 @@ def battery():
 
 
 class CameraService:
-    def __init__(self, cfg):
+    def __init__(self, cfg, alarms=None):
         self.cfg = cfg
+        self.alarms = alarms if alarms is not None else _NoAlarms()
         self.cam_id = cfg["cam_id"]
         self.data_dir = Path(cfg["data_dir"]).expanduser()
         self.data_dir.mkdir(parents=True, exist_ok=True)
@@ -99,6 +133,8 @@ class CameraService:
         self.session = None              # Basisname der Aufnahme
         self.part = 0
         self.last_result = None          # Zusammenfassung der zuletzt beendeten Aufnahme
+        self.active_file = self.data_dir / ".aktive_aufnahme.json"  # fehlt nach sauberem Stopp; sonst Absturz
+        self._resumed_after_crash = False
 
         # Vorschau
         self._jpeg_cache = {}
@@ -108,7 +144,33 @@ class CameraService:
         log("Suche Farb-Encoder ...")
         self.color_encoder = enc.detect_color_encoder(self.fps, int(cfg.get("color_quality", 22)))
         log("Farb-Encoder:", self.color_encoder[0])
+        self._resume_after_crash()
         threading.Thread(target=self._watchdog, name="watchdog", daemon=True).start()
+
+    def _resume_after_crash(self):
+        """Lief beim letzten Ende des Dienstes noch eine Aufnahme (Absturz, Hänger, kill), dort weitermachen."""
+        try:
+            info = json.loads(self.active_file.read_text())
+            age = time.time() - self.active_file.stat().st_mtime
+        except (OSError, ValueError):
+            return
+        if age > RESUME_MAX_AGE_S:
+            log(f"Alte unterbrochene Aufnahme {info.get('session')} ({age / 60:.0f} min) – nicht fortgesetzt")
+            self.active_file.unlink(missing_ok=True)
+            return
+        self.session, self.part = info["session"], int(info["part"])
+        self.want_recording = True
+        self._resumed_after_crash = True
+        self.state, self.message = "reconnecting", "Dienst war abgestürzt – Aufnahme wird fortgesetzt"
+        log(f"Aufnahme {self.session} Teil {self.part} wurde unterbrochen (Dienst abgestürzt) – setze fort")
+        self.alarms.raise_("crash", "crit", "Achtung: Der Aufnahmedienst war abgestürzt. Aufnahme wird fortgesetzt.",
+                           repeat=0)
+
+    def _save_active(self):
+        try:
+            self.active_file.write_text(json.dumps({"session": self.session, "part": self.part}))
+        except OSError as ex:
+            log("aktive Aufnahme merken:", ex)
 
     # ------------------------------------------------------------------ Kamera
     def _start_camera(self):
@@ -286,6 +348,9 @@ class CameraService:
             self.session = f"{self.cam_id}_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
             self.part = 1
             self._open_part()
+        for k in ("stopped", "crash"):
+            self.alarms.clear(k)
+        self.alarms.speaker.say("info", "Aufnahme läuft.")
 
     def _open_part(self):
         name = self.session if self.part == 1 else f"{self.session}_teil{self.part}"
@@ -320,6 +385,7 @@ class CameraService:
         self._imu_writer = imu_writer
         self._writers = writers
         self.state, self.message = "recording", ""
+        self._save_active()
         log("Aufnahme läuft ->", out)
 
     def _write_meta(self, out, files):
@@ -364,10 +430,12 @@ class CameraService:
         }
         (out / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False))
 
-    def stop_recording(self, reason="gestoppt", user=True):
+    def stop_recording(self, reason="gestoppt", user=True, announce=True):
         with self.lock:
+            was_recording = self.want_recording
             if user:
                 self.want_recording = False
+                self.active_file.unlink(missing_ok=True)
             rec, self.rec = self.rec, None
             self._writers, self._imu_writer = {}, None
             if self.state == "recording":
@@ -375,6 +443,17 @@ class CameraService:
         if rec is not None:
             log("Aufnahme beendet:", reason)
             threading.Thread(target=self._finalize, args=(rec, reason), daemon=True).start()
+        if user and was_recording:
+            for k in ("camera", "fps", "imu", "encoder", "disk", "battery", "crash"):
+                self.alarms.clear(k)
+            if announce:
+                self.alarms.speaker.say("info", "Aufnahme gestoppt.")
+
+    def _abort(self, reason, spoken):
+        """Aufnahme vom Dienst selbst beendet (nicht vom Nutzer) -> Alarm, bis quittiert oder neu gestartet."""
+        self.stop_recording(reason, announce=False)
+        self.message = f"Aufnahme gestoppt: {reason}"
+        self.alarms.raise_("stopped", "crit", f"Achtung: Aufnahme gestoppt. {spoken}", repeat=30)
 
     def _finalize(self, rec, reason):
         try:
@@ -414,8 +493,10 @@ class CameraService:
     def _watchdog(self):
         last_counts, last_t = dict(self.counts), time.monotonic()
         next_retry = 0.0
+        sd_notify("READY=1")
         while True:
             time.sleep(1.0)
+            sd_notify("WATCHDOG=1")
             try:
                 now = time.monotonic()
                 c = dict(self.counts)
@@ -428,17 +509,20 @@ class CameraService:
                     rec["size"] = dir_size(rec["dir"])
                     free = shutil.disk_usage(self.data_dir).free / 1e9
                     if free < self.min_free_gb:
-                        self.stop_recording(f"Speicher voll ({free:.1f} GB frei)")
-                        self.message = "Aufnahme gestoppt: Speicher voll"
+                        self._abort(f"Speicher voll ({free:.1f} GB frei)", "Der Speicher ist voll.")
                     elif any(w.error for w in rec["writers"].values()):
                         err = next(w.error for w in rec["writers"].values() if w.error)
-                        self.stop_recording(f"Encoder-Fehler: {err}")
-                        self.message = err
+                        self._abort(f"Encoder-Fehler: {err}", "Fehler beim Speichern der Videos.")
+                    else:
+                        self._check_health(now, rec, free)
                 # Kamera getrennt?
                 if self.pipe is not None and now - self.last_frame > STALL_S and now - self.started_at > 5:
                     log("Keine Bilder mehr – Kamera getrennt?")
                     if self.rec is not None:
                         self.stop_recording("Kamera getrennt", user=False)
+                    if self.want_recording:
+                        self.alarms.raise_("camera", "crit", "Achtung: Kamera getrennt. Aufnahme unterbrochen.",
+                                           repeat=20)
                     self._stop_camera()
                     with self.lock:
                         if self.want_recording:
@@ -455,6 +539,10 @@ class CameraService:
                                 self._start_camera()
                             self.part += 1
                             self._open_part()
+                        self.alarms.clear("camera", say="Kamera wieder verbunden. Aufnahme läuft weiter.")
+                        if self._resumed_after_crash:
+                            self._resumed_after_crash = False
+                            self.alarms.speaker.say("info", "Aufnahme läuft wieder.")
                     except Exception as ex:
                         with self.lock:
                             self.state, self.message = "reconnecting", f"Warte auf Kamera: {ex}"
@@ -465,8 +553,66 @@ class CameraService:
                     with self.lock:
                         if self.state in ("preview", "error"):
                             self.state, self.message = "idle", ""
+                if self.want_recording:
+                    if self.active_file.exists() and time.time() - self.active_file.stat().st_mtime > 10:
+                        os.utime(self.active_file)  # Lebenszeichen für die Fortsetzung nach Absturz
+                    self._check_battery()
+                self.alarms.tick()
             except Exception:
                 log("watchdog:\n" + traceback.format_exc())
+
+    def _check_health(self, now, rec, free_gb):
+        """Laufende Aufnahme prüfen; Probleme ansagen, behobene wieder entfernen."""
+        h = rec.setdefault("health", {"bad_fps": 0, "bad_imu": 0, "enc": [], "ok_fps": 0, "ok_imu": 0})
+        if now - rec["mono0"] < 5:   # Anlaufen abwarten
+            return
+        a = self.alarms
+        # Bildrate
+        if self.rates["video"] < 0.6 * self.fps:
+            h["bad_fps"], h["ok_fps"] = h["bad_fps"] + 1, 0
+            if h["bad_fps"] >= 5:
+                a.raise_("fps", "warn", "Warnung: Bildrate zu niedrig.", repeat=60)
+        else:
+            h["bad_fps"], h["ok_fps"] = 0, h["ok_fps"] + 1
+            if h["ok_fps"] >= 5:
+                a.clear("fps")
+        # IMU
+        if min(self.rates["accel"], self.rates["gyro"]) < 100:
+            h["bad_imu"], h["ok_imu"] = h["bad_imu"] + 1, 0
+            if h["bad_imu"] >= 5:
+                a.raise_("imu", "warn", "Warnung: IMU liefert keine Daten.", repeat=60)
+        else:
+            h["bad_imu"], h["ok_imu"] = 0, h["ok_imu"] + 1
+            if h["ok_imu"] >= 5:
+                a.clear("imu")
+        # Encoder kommt nicht hinterher (verworfene Bilder in den letzten 10 s / keine mehr seit 30 s)
+        dropped = sum(w.dropped for w in rec["writers"].values())
+        h["enc"].append((now, dropped))
+        h["enc"] = [x for x in h["enc"] if now - x[0] <= 30]
+        recent = [d for t, d in h["enc"] if now - t <= 10]
+        if dropped - recent[0] >= 5:
+            a.raise_("encoder", "warn", "Warnung: Der Laptop kommt nicht hinterher, Bilder gehen verloren.",
+                     repeat=60)
+        elif dropped == h["enc"][0][1] and now - h["enc"][0][0] >= 29:
+            a.clear("encoder")
+        # Speicher
+        el = now - rec["mono0"]
+        if el > 30 and rec["size"] > 0:
+            remaining_min = (free_gb - self.min_free_gb) * 1e9 / (rec["size"] / el) / 60
+            if remaining_min < 10:
+                a.raise_("disk", "warn", "Warnung: Speicher reicht nur noch für etwa zehn Minuten.", repeat=300)
+
+    def _check_battery(self):
+        b = battery()
+        if not b:
+            return
+        if b["status"] != "Discharging":
+            self.alarms.clear("battery")
+            return
+        if b["percent"] <= BATTERY_STOP and self.rec is not None:
+            self._abort(f"Akku fast leer ({b['percent']} %)", "Der Akku ist fast leer.")
+        elif b["percent"] <= BATTERY_WARN:
+            self.alarms.raise_("battery", "warn", f"Warnung: Akku schwach, {b['percent']} Prozent.", repeat=300)
 
     # ------------------------------------------------------------------ Vorschau
     def color_jpeg(self, width=640):
@@ -530,6 +676,7 @@ class CameraService:
             "dropped": self.dropped, "tags": self.tags if self.pipe is not None else [],
             "disk_free_gb": round(du.free / 1e9, 1), "battery": battery(),
             "time": time.time(), "last_result": self.last_result,
+            "alarms": self.alarms.list(), "sound": self.alarms.speaker.state,
         }
         if rec is not None:
             el = time.monotonic() - rec["mono0"]
@@ -568,10 +715,12 @@ class CameraService:
             out.append(item)
         return out
 
-    def shutdown(self):
-        if self.rec is not None:
-            rec = self.rec
-            self.stop_recording("Dienst beendet")
+    def shutdown(self, clean=True):
+        """clean=False (unerwarteter Fehler): .aktive_aufnahme.json bleibt -> Fortsetzung beim Neustart."""
+        rec = self.rec
+        if rec is not None or self.want_recording:
+            self.stop_recording("Dienst beendet", user=clean, announce=False)
+        if rec is not None:
             # Abschluss abwarten, damit die Videodateien sauber geschlossen sind
             t_end = time.time() + 60
             while (rec["dir"] / "meta.json").exists() and time.time() < t_end:
