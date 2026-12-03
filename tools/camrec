@@ -8,26 +8,159 @@
 #   camrec restart         Dienst neu starten
 #   camrec update          git pull + Abhängigkeiten + Neustart
 #   camrec check <ordner>  Aufnahme prüfen (Bilder, Lücken, IMU, Tiefe)
+#   camrec off             Helmkamera ganz ausschalten, auch nach Neustart (Laptop normal nutzen)
+#   camrec on              wieder einschalten (Dienst, Hotspot, Tray-Symbol)
 set -euo pipefail
 REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+SELF="$REPO/tools/camrec"
 CONF="${CAMREC_CONFIG:-/etc/camrec.json}"
 PORT="$(python3 -c "import json;print(json.load(open('$CONF')).get('port',80))" 2>/dev/null || echo 80)"
 URL="http://localhost:$PORT"
+AUTOSTART="$HOME/.config/autostart/camrec-tray.desktop"
+APPMENU="$HOME/.local/share/applications/camrec-tray.desktop"
+ONMENU="$HOME/.local/share/applications/camrec-turn-on.desktop"
 
+list_fmt() { python3 -c "import sys,json; [print(f\"{r['name']:32s} {r.get('duration_s','?'):>8} s {r['size_mb']:>9} MB\") for r in json.load(sys.stdin)]"; }
 pretty() { python3 -c "import sys,json; d=json.load(sys.stdin); d.pop('imu',None); print(json.dumps(d,indent=2,ensure_ascii=False))"; }
 
-case "${1:-status}" in
-  status)  curl -fsS "$URL/api/status" | pretty ;;
-  start)   curl -fsS -X POST "$URL/api/start" | pretty ;;
-  stop)    curl -fsS -X POST "$URL/api/stop" | pretty ;;
-  mark)    curl -fsS -X POST "$URL/api/mark?label=$(python3 -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1]))" "${2:-}")"; echo ;;
-  list)    curl -fsS "$URL/api/recordings" | python3 -c "import sys,json; [print(f\"{r['name']:32s} {r.get('duration_s','?'):>8} s {r['size_mb']:>9} MB\") for r in json.load(sys.stdin)]" ;;
+# Anfrage an die Webapp, Antwort durch Filter $1; ist der Dienst aus, ein Hinweis statt einer curl-Fehlermeldung
+api() {
+  local filter="$1" out
+  shift
+  if out="$(curl -fsS "$@" 2>/dev/null)"; then
+    printf '%s\n' "$out" | $filter
+  else
+    if ! systemctl is-active --quiet camrec; then
+      echo "Helmkamera ist ausgeschaltet – einschalten mit: camrec on" >&2
+    else
+      echo "Webapp antwortet nicht ($URL) – siehe: camrec log" >&2
+    fi
+    exit 1
+  fi
+}
+
+# Schlüssel in einer .desktop-Datei setzen (leerer Wert: Schlüssel entfernen)
+desktop_set() {
+  local f="$1" k="$2" v="${3:-}"
+  [[ -f "$f" ]] || return 0
+  sed -i "/^$k=/d" "$f"
+  [[ -z "$v" ]] || echo "$k=$v" >>"$f"
+}
+
+hotspot_cons() { nmcli -t -f NAME connection show 2>/dev/null | grep '^camrec-' || true; }
+
+installed() {
+  if ! systemctl cat camrec.service >/dev/null 2>&1; then
+    echo "Die Helmkamera ist auf diesem Laptop nicht eingerichtet (erst: $REPO/setup.sh CAM1 … CAM5)."
+    exit 1
+  fi
+}
+
+pause() { [[ "${PAUSE:-0}" == 1 ]] && read -rp $'\nEnter drücken zum Schließen ' _ || true; }
+
+aus() {
+  installed
+  local st
+  st="$(curl -fsS -m 3 "$URL/api/status" 2>/dev/null |
+        python3 -c "import sys,json; print(json.load(sys.stdin).get('state',''))" 2>/dev/null || true)"
+  if [[ "$st" == recording || "$st" == reconnecting ]]; then
+    echo "Achtung: Es läuft gerade eine Aufnahme. Sie wird sauber beendet und gespeichert."
+    if [[ -t 0 ]]; then
+      read -rp "Trotzdem ausschalten? [j/N] " a
+      [[ "$a" =~ ^[jJyY] ]] || { echo "Abgebrochen."; exit 1; }
+    fi
+  fi
+  echo "Helmkamera wird ausgeschaltet (sudo-Passwort nötig) …"
+  sudo -v
+  # beendet Aufnahme (sauber), Webapp, Ansagen und die Sperre von Ruhezustand/Deckel; kein Start beim Booten
+  sudo systemctl disable --now camrec.service 2>&1 | grep -v '^Removed' || true
+  # nicht mehr von selbst auf den Handy-Hotspot wechseln
+  while read -r con; do
+    [[ -n "$con" ]] || continue
+    sudo nmcli connection modify "$con" connection.autoconnect no
+    if nmcli -t -f NAME connection show --active | grep -qx "$con"; then
+      sudo nmcli connection down "$con" >/dev/null || true
+      echo "   WLAN: vom Hotspot getrennt (verbindet sich wieder mit den üblichen Netzen)"
+    fi
+  done < <(hotspot_cons)
+  # Tray-Symbol beenden und nicht mehr automatisch starten; im App-Menü stattdessen "Helmkamera einschalten"
+  pkill -f "[c]amrec_tray.py" 2>/dev/null || true
+  desktop_set "$AUTOSTART" X-GNOME-Autostart-enabled false
+  desktop_set "$AUTOSTART" Hidden true
+  desktop_set "$APPMENU" NoDisplay true
+  mkdir -p "$(dirname "$ONMENU")"
+  cat >"$ONMENU" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Helmkamera einschalten
+Comment=Helmkamera-Dienst, Hotspot-Wechsel und Tray-Symbol wieder einschalten
+Exec=x-terminal-emulator -e "$SELF on --pause"
+Icon=$REPO/tray/icons/camrec-idle.svg
+Terminal=false
+Categories=Utility;
+EOF
+  cat <<EOF
+
+Helmkamera ist aus – auch nach einem Neustart:
+   kein Dienst, keine Webapp, keine Ansagen, Ruhezustand/Deckel normal, kein automatischer Hotspot-Wechsel.
+   Aufnahmen bleiben in $(python3 -c "import json;print(json.load(open('$CONF')).get('data_dir',''))" 2>/dev/null || echo "~/camrec_data").
+
+Wieder einschalten:  camrec on   (oder $REPO/turn-on.sh, oder im App-Menü "Helmkamera einschalten")
+EOF
+}
+
+an() {
+  installed
+  echo "Helmkamera wird eingeschaltet (sudo-Passwort nötig) …"
+  sudo -v
+  while read -r con; do
+    [[ -n "$con" ]] && sudo nmcli connection modify "$con" connection.autoconnect yes
+  done < <(hotspot_cons)
+  sudo systemctl enable --now camrec.service 2>&1 | grep -v '^Created symlink' || true
+  desktop_set "$AUTOSTART" Hidden
+  desktop_set "$AUTOSTART" X-GNOME-Autostart-enabled true
+  desktop_set "$APPMENU" NoDisplay
+  rm -f "$ONMENU" "$HOME/.local/share/applications/camrec-einschalten.desktop"
+  if [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] && ! pgrep -f "[c]amrec_tray.py" >/dev/null; then
+    setsid -f /usr/bin/python3 "$REPO/tray/camrec_tray.py" >/dev/null 2>&1 || true
+  fi
+  echo -n "   warte auf Webapp "
+  for _ in $(seq 40); do
+    if curl -s -o /dev/null "$URL/api/status"; then echo " ok"; break; fi
+    echo -n "."; sleep 1
+  done
+  local id name
+  id="$(python3 -c "import json;print(json.load(open('$CONF'))['cam_id'])" 2>/dev/null || echo CAM?)"
+  name="$(echo "$id" | tr '[:upper:]' '[:lower:]')-pc.local$( [[ "$PORT" == 80 ]] || echo ":$PORT" )"
+  cat <<EOF
+
+Helmkamera $id ist an (startet auch wieder beim Booten):
+   Webapp http://$name, Hotspot "$id" wird automatisch verbunden, Tray-Symbol oben rechts.
+
+Ausschalten:  camrec off   (oder $REPO/turn-off.sh, oder Tray-Symbol → Dienst → Helmkamera ausschalten)
+EOF
+}
+
+cmd="${1:-status}"
+[[ "${2:-}" == "--pause" ]] && PAUSE=1
+case "$cmd" in
+  status)  api pretty "$URL/api/status" ;;
+  start)   api pretty -X POST "$URL/api/start" ;;
+  stop)    api pretty -X POST "$URL/api/stop" ;;
+  mark)    api cat -X POST "$URL/api/mark?label=$(python3 -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1]))" "${2:-}")" ;;
+  list)    api list_fmt "$URL/api/recordings" ;;
   log)     journalctl -u camrec -f -n 50 ;;
   restart) systemctl --no-ask-password restart camrec 2>/dev/null || sudo systemctl restart camrec ;;
   update)  git -C "$REPO" pull --ff-only
            "$REPO/.venv/bin/pip" install -q -r "$REPO/requirements.txt"
-           { systemctl --no-ask-password restart camrec 2>/dev/null || sudo systemctl restart camrec; } &&
-             echo "aktualisiert und neu gestartet" ;;
+           if systemctl is-enabled --quiet camrec 2>/dev/null; then
+             { systemctl --no-ask-password restart camrec 2>/dev/null || sudo systemctl restart camrec; } &&
+               echo "aktualisiert und neu gestartet"
+           else
+             echo "aktualisiert (Helmkamera ist ausgeschaltet – einschalten mit: camrec on)"
+           fi ;;
   check)   shift; "$REPO/.venv/bin/python" "$REPO/tools/check_recording.py" "$@" ;;
-  *)       sed -n '2,11p' "$0"; exit 1 ;;
+  off|aus) trap pause EXIT; aus ;;
+  on|an)   trap pause EXIT; an ;;
+  *)       sed -n '2,13p' "$0"; exit 1 ;;
 esac

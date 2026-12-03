@@ -128,9 +128,12 @@ class Tray:
         de.set_submenu(dm)
         m.append(de)
         self._item(dm, "Aufnahmeordner öffnen", lambda: self.run(["xdg-open", self.data_dir]))
+        # -e mit einem einzigen String: verstehen gnome-terminal und terminator gleichermaßen
         self._item(dm, "Log anzeigen", lambda: self.run(
-            ["x-terminal-emulator", "-e", "journalctl", "-u", "camrec", "-f", "-n", "100"]))
+            ["x-terminal-emulator", "-e", "journalctl -u camrec -f -n 100"]))
         self._item(dm, "Dienst neu starten", self.restart)
+        dm.append(Gtk.SeparatorMenuItem())
+        self._item(dm, "Helmkamera ausschalten (auch nach Neustart) …", self.switch_off)
         m.append(Gtk.SeparatorMenuItem())
         self._item(m, "Tray-Symbol beenden", Gtk.main_quit)
         m.show_all()
@@ -193,6 +196,15 @@ class Tray:
         r = subprocess.run(["systemctl", "--no-ask-password", "restart", "camrec"], capture_output=True, text=True)
         if r.returncode != 0:
             self.dialog("Neustart nicht erlaubt: " + (r.stderr.strip() or "?"))
+
+    def switch_off(self):
+        """Ganz ausschalten (camrec off): im Terminal, weil sudo das Passwort abfragt."""
+        if not self.dialog("Helmkamera ganz ausschalten?\n\nDienst, Webapp, Ansagen und Hotspot-Wechsel bleiben aus, "
+                           "auch nach einem Neustart. Eine laufende Aufnahme wird sauber beendet.\n\n"
+                           "Wieder einschalten: App-Menü → „Helmkamera einschalten“ oder camrec on",
+                           question=True):
+            return
+        self.run(["x-terminal-emulator", "-e", f"{REPO}/tools/camrec off --pause"])
 
     # ------------------------------------------------------------------ Anzeige
     def refresh_once(self):

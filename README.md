@@ -98,7 +98,23 @@ Oben rechts in der Desktop-Leiste (startet bei der Anmeldung, im App-Menü als �
 - **Einstellungen:** Töne an/aus, auch Infos ansagen, Lautstärke bei Alarmen, Ton testen,
   automatisch mit dem Hotspot verbinden, Ruhezustand blockieren (**immer** für den Rucksack /
   **nur während Aufnahme** / nie). Gespeichert in `~/camrec_data/.einstellungen.json`, gelten sofort.
-- **Dienst:** Aufnahmeordner öffnen, Log anzeigen, Dienst neu starten.
+- **Dienst:** Aufnahmeordner öffnen, Log anzeigen, Dienst neu starten, Helmkamera ausschalten.
+
+## Laptop normal nutzen (aus- und einschalten)
+
+Wird der Laptop zwischendurch normal genutzt, die Helmkamera ganz ausschalten. Sie bleibt dann auch nach einem
+Neustart aus:
+
+```bash
+./turn-off.sh      # oder: camrec off, oder Tray-Symbol → Dienst → Helmkamera ausschalten
+./turn-on.sh       # oder: camrec on,  oder App-Menü → „Helmkamera einschalten“
+```
+
+**Aus** heißt: kein Dienst und keine Webapp (Port frei), keine Ansagen, Ruhezustand und Deckel verhalten sich normal,
+kein automatischer Wechsel auf den Handy-Hotspot (eine bestehende Hotspot-Verbindung wird getrennt), kein
+Tray-Symbol. Eine laufende Aufnahme wird vorher sauber beendet. Beide brauchen einmal das sudo-Passwort.
+Eingerichtet bleiben Python-Umgebung, Kamera-Rechte (udev) und Hotspot-Profil, darum ist **on** sofort wieder
+einsatzbereit. Alles entfernen: `./uninstall.sh`.
 
 ## Fernwartung mit Claude (Tab „Claude“)
 
@@ -146,8 +162,10 @@ Kopieren: `rsync -a --info=progress2 cam3-laptop:camrec_data/ /ziel/`
 ## Befehle
 
 ```
-camrec status | start | stop | mark [text] | list | log | restart | update | check <ordner>
+camrec status | start | stop | mark [text] | list | log | restart | update | check <ordner> | off | on
 ```
+
+`start`/`stop` betreffen die Aufnahme, `off`/`on` die ganze Helmkamera (siehe oben).
 
 `camrec update` = `git pull` + Abhängigkeiten + Neustart des Dienstes.
 
