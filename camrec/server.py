@@ -6,6 +6,7 @@
     GET  /api/depth.jpg     Vorschau Tiefe (320x180, 0-6 m)
     GET  /api/recordings    letzte Aufnahmen
     POST /api/start | /api/stop | /api/mark (?label=...)
+    POST /api/timesync      Uhr mit dem Zeit-Master abgleichen (Stand in /api/status unter "timesync")
 """
 import argparse
 import json
@@ -23,12 +24,14 @@ from .alarm import Alarms, Speaker
 from .claude import ClaudeManager
 from .chat import ClaudeChat
 from .settings import KeepAwake, Settings
+from .timesync import TimeSync
 
 WEB = Path(__file__).parent / "web"
 DEFAULT_CONFIG = "/etc/camrec.json"
 
 
-def make_handler(cam, alarms, claude, chat, claude_allowed, index_html, settings=None, extra_status=None):
+def make_handler(cam, alarms, claude, chat, claude_allowed, index_html, settings=None, extra_status=None,
+                 timesync=None):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -140,6 +143,11 @@ def make_handler(cam, alarms, claude, chat, claude_allowed, index_html, settings
                     k = cam.mark(q.get("label", [None])[0])
                     alarms.speaker.say("chime")
                     return self._send(200, {"ok": True, "events": k})
+                elif u.path == "/api/timesync":
+                    if timesync is None:
+                        return self._send(409, {"error": "Zeitabgleich nicht verfügbar"})
+                    timesync.start()
+                    return self._send(200, {"ok": True, "timesync": timesync.status()})
                 elif u.path == "/api/ack":
                     alarms.ack()
                 elif u.path == "/api/soundtest":
@@ -198,6 +206,7 @@ def main():
     claude = ClaudeManager(cfg["cam_id"])
     chat = ClaudeChat(cfg["cam_id"], cfg["data_dir"])
     wifi_ref = {}
+    ts_ref = {}
 
     def claude_allowed(ip):
         """Fernzugriff auf den Laptop nur aus dem (WPA-geschützten) Handy-Hotspot oder lokal."""
@@ -208,12 +217,21 @@ def main():
 
     def extra_status():
         w = wifi_ref.get("w")
+        ts = ts_ref.get("ts")
         return {"settings": settings.values, "keep_awake_active": awake.active, "keep_awake_error": awake.error,
-                "hotspot": {"ssid": w.ssid, "connected": w.device is not None, "ip": w.ip} if w else None}
+                "hotspot": {"ssid": w.ssid, "connected": w.device is not None, "ip": w.ip} if w else None,
+                "timesync": ts.status() if ts else None}
+
+    class _TimeSyncProxy:  # der Handler entsteht vor dem TimeSync-Objekt (braucht das WLAN)
+        def start(self):
+            return ts_ref["ts"].start()
+
+        def status(self):
+            return ts_ref["ts"].status()
 
     srv = ThreadingHTTPServer(("0.0.0.0", int(cfg["port"])),
                               make_handler(cam, alarms, claude, chat, claude_allowed, index_html, settings,
-                                           extra_status))
+                                           extra_status, _TimeSyncProxy()))
     srv.daemon_threads = True
     spoken_id = f"Kamera {cfg['cam_id'][3:]}" if cfg["cam_id"].startswith("CAM") else cfg["cam_id"]
     if not alarms.is_active("crash"):
@@ -223,6 +241,9 @@ def main():
     if wifi is not None:
         wifi.enabled = bool(settings.values["auto_hotspot"])
     wifi_ref["w"] = wifi
+    ts = TimeSync(cfg, cam, settings, wifi, alarms)
+    ts_ref["ts"] = ts
+    cam.meta_extra = lambda: {"timesync": ts.summary()}
 
     def apply(changed):
         sp = alarms.speaker

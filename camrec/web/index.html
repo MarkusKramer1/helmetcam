@@ -116,6 +116,10 @@
   .chatbar { display: flex; gap: 8px; justify-content: space-between; align-items: center; margin-top: 6px; font-size: 13px; color: var(--mute); }
   .chatbar button { padding: 6px 10px; font-size: 13px; background: var(--line); }
   .typing { color: var(--mute); font-size: 13px; }
+  .tsb { padding: 3px 10px; border-radius: 999px; font-weight: 600; font-size: 13px; background: var(--line); white-space: nowrap; }
+  .tsb.ok { background: #24563a; } .tsb.warn { background: #5c4a00; color: var(--warn); } .tsb.busy { background: var(--acc); }
+  .tstext { margin-top: 8px; }
+  #btnTs { width: 100%; margin-top: 10px; padding: 12px; background: var(--acc); }
   .typing::after { content: "…"; animation: pulse 1.2s infinite; }
 </style>
 </head>
@@ -141,6 +145,13 @@
     <div class="stat"><b id="sLeft">–</b><span>Rest (Speicher)</span></div>
   </div>
   <div id="last" class="tags"></div>
+</div>
+
+<div class="card hidden" id="tsCard">
+  <div class="row"><h2>Zeit</h2><span id="tsBadge" class="tsb">–</span></div>
+  <div id="tsText" class="tstext">–</div>
+  <div id="tsSub" class="note"></div>
+  <button id="btnTs" class="hidden">Jetzt mit Zeit-Master synchronisieren</button>
 </div>
 
 <div class="card">
@@ -275,7 +286,72 @@ function render() {
   $("hS").textContent = !snd ? "aus" : snd.ok === false ? "FEHLER: " + snd.error : snd.ok ? "ok (" + snd.via + ")" + (snd.speech ? "" : ", ohne Sprache") : "noch nicht abgespielt";
   $("hS").style.color = snd && snd.ok === false ? "var(--rec)" : "";
   renderAlarms(s.alarms || []);
+  renderTimesync(s.timesync, rec);
 }
+
+// ------------------------------------------------------------------ Zeitabgleich mit dem Zeit-Master
+let tsAwayUntil = 0;   // bis dahin ist der Laptop wegen des Abgleichs absichtlich nicht erreichbar
+const fmtMs = ms => (Math.abs(ms) < 1 ? ms.toFixed(2) : ms.toFixed(1)).replace(".", ",") + " ms";
+const fmtSMs = ms => (ms > 0 ? "+" : "") + fmtMs(ms);
+const fmtDur = s => s < 3600 ? Math.round(s / 60) + " min" : Math.floor(s / 3600) + " h " + Math.floor(s / 60) % 60 + " min";
+const fmtAgo = s => s < 60 ? "gerade eben" : s < 3600 ? "vor " + Math.round(s / 60) + " min"
+                    : "vor " + Math.floor(s / 3600) + " h " + Math.floor(s / 60) % 60 + " min";
+function renderTimesync(t, rec) {
+  $("tsCard").classList.toggle("hidden", !t);
+  if (!t) return;
+  let badge, cls, text, sub = "", btn = null;
+  const wlan = "WLAN „" + t.ssid + "“";
+  if (t.is_master) {
+    badge = "Master"; cls = "ok"; text = "Dieser Laptop ist der Zeit-Master (" + wlan + ").";
+    sub = "Die anderen Laptops holen sich hier die Zeit.";
+  } else if (!t.available) {
+    badge = "nicht eingerichtet"; cls = "warn"; text = t.problem;
+  } else if (t.busy) {
+    badge = "läuft …"; cls = "busy"; text = t.phase || "Abgleich läuft …";
+    sub = "Der Laptop ist dafür kurz im " + wlan + ". Die Webapp ist ca. 1 min nicht erreichbar und meldet sich dann wieder.";
+    tsAwayUntil = Date.now() + 120000;
+  } else if (t.synced) {
+    const l = t.last;
+    badge = "✓ synchronisiert"; cls = "ok";
+    text = "Mit dem Zeit-Master abgeglichen " + fmtAgo(l.ago_s) + " (" + new Date(l.at * 1000).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }) +
+           " Uhr), Rest-Abweichung " + fmtSMs(l.offset_ms) + ".";
+    if (l.before_ms != null && l.since_s)
+      text += " Davor war die Uhr nach " + fmtDur(l.since_s) + " um " + fmtSMs(l.before_ms) + " weggelaufen" +
+              (l.drift_ppm != null ? " (Drift " + l.drift_ppm.toFixed(2).replace(".", ",") + " ppm)" : "") + ".";
+    if (t.error_bound_ms != null) sub = "Geschätzter Fehler jetzt: ±" + fmtMs(t.error_bound_ms) +
+                                        (t.ref && t.ref !== t.server ? " (Uhr folgt jetzt " + t.ref + ")" : "");
+    if (t.pending_recordings) {
+      badge = "Messung offen"; cls = "warn";
+      const n = t.pending_recordings;
+      sub = (n === 1 ? "1 Aufnahme" : n + " Aufnahmen") + " seit dem Abgleich: die Abweichung danach ist noch nicht gemessen. " +
+            (t.master_visible ? (t.auto && !rec ? "Wird ca. 2 min nach der letzten Aufnahme von selbst gemessen." : "")
+                              : "Am Ende wieder in die Nähe des Zeit-Masters (./start-time-server.sh).") + " " + sub;
+    }
+    if (t.master_visible) btn = t.pending_recordings ? "Abweichung messen und neu abgleichen" : "Erneut mit Zeit-Master synchronisieren";
+  } else if (t.master_visible) {
+    badge = "nicht synchronisiert"; cls = "warn";
+    text = "Zeit-Master erkannt (" + wlan + ") – Uhr noch nicht abgeglichen.";
+    btn = "Jetzt mit Zeit-Master synchronisieren";
+    if (t.auto && !t.error && !rec) sub = "Gleicht gleich von selbst ab.";
+  } else {
+    badge = "nicht synchronisiert"; cls = "warn"; text = "Kein Zeit-Master in Reichweite.";
+    sub = "Am Master-PC ./start-time-server.sh starten (" + wlan + ").";
+  }
+  if (!t.busy) tsAwayUntil = 0;
+  if (t.error && !t.busy) sub = (sub ? sub + " " : "") + "Letzter Versuch fehlgeschlagen: " + t.error;
+  if (btn && rec) sub = (sub ? sub + " " : "") + "Abgleich erst nach der Aufnahme möglich.";
+  $("tsBadge").textContent = badge; $("tsBadge").className = "tsb " + cls;
+  $("tsText").textContent = text; $("tsSub").textContent = sub;
+  $("btnTs").classList.toggle("hidden", !btn);
+  if (btn) { $("btnTs").textContent = btn; $("btnTs").disabled = !!rec; }
+}
+$("btnTs").onclick = async () => {
+  if (!confirm("Der Laptop wechselt dafür ca. 1 min ins WLAN des Zeit-Masters – die Webapp ist so lange nicht erreichbar. Starten?")) return;
+  $("btnTs").disabled = true;
+  try { const j = await api("/api/timesync", { method: "POST" }); tsAwayUntil = Date.now() + 120000;
+        if (st) { st.timesync = j.timesync; render(); } }
+  catch (e) { alert(e.message); $("btnTs").disabled = false; }
+};
 
 function renderAlarms(list, offline) {
   if (offline) list = [{ key: "offline", level: "crit", text: offline, ack: false }];
@@ -327,9 +403,15 @@ async function pollStatus() {
       $("still").textContent = n == null ? "–" : n < 0.05 ? "RUHIG" : "Bewegung";
       $("still").style.color = n == null ? "" : n < 0.05 ? "var(--ok)" : "var(--warn)";
     } catch (e) {
-      $("state").textContent = "keine Verbindung"; $("state").className = "badge error";
-      const off = (Date.now() - lastOk) / 1000;
-      if (off > 4) renderAlarms([], "Keine Verbindung zum Laptop seit " + fmtT(off) + " – WLAN, Akku und Laptop prüfen");
+      if (Date.now() < tsAwayUntil) {  // absichtlich weg: Zeitabgleich im WLAN des Zeit-Masters
+        $("state").textContent = "Zeitabgleich …"; $("state").className = "badge";
+        renderAlarms([]);
+        showMsg("Der Laptop gleicht gerade die Uhr mit dem Zeit-Master ab und ist gleich wieder da …");
+      } else {
+        $("state").textContent = "keine Verbindung"; $("state").className = "badge error";
+        const off = (Date.now() - lastOk) / 1000;
+        if (off > 4) renderAlarms([], "Keine Verbindung zum Laptop seit " + fmtT(off) + " – WLAN, Akku und Laptop prüfen");
+      }
     }
     await sleep(500);
   }

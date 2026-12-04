@@ -4,11 +4,14 @@
 #  - Pakete (ffmpeg, avahi, Video-Treiber passend zur GPU), Python-Umgebung (.venv)
 #  - Kamerazugriff ohne root (udev)
 #  - WLAN: verbindet sich automatisch mit dem Handy-Hotspot "CAM3" (Passwort "CAM3CAM3")
+#  - Zeitabgleich: chrony stellt die Uhr nach dem Zeit-Master (WLAN "CAMZEIT", ./start-time-server.sh auf dem
+#    Master-PC); Internet-Zeitserver sind dafür aus (TIMESYNC_INTERNET=1 lässt sie an)
 #  - Dienst "camrec": startet beim Booten, Webapp unter http://cam3-pc.local, blockiert Ruhezustand/Deckel,
 #    meldet Probleme laut über die Lautsprecher (Ton + Ansage)
 #
 # Erneut ausführbar (z. B. mit anderer ID). Als normaler Benutzer starten, nicht mit sudo.
 # Optionen per Umgebungsvariable: PSK=<passwort> PORT=<port> DATA_DIR=<ordner> LID_IGNORE=1 CLAUDE=0
+#   TIMESYNC_SSID=<wlan> TIMESYNC_PSK=<passwort> (wie beim Zeit-Master) TIMESYNC_INTERNET=1
 set -euo pipefail
 
 ID="${1:-}"
@@ -28,14 +31,17 @@ DATA_DIR="${DATA_DIR:-$HOME/camrec_data}"
 PSK="${PSK:-${ID}${ID}}"          # WPA2 verlangt mindestens 8 Zeichen
 PORT="${PORT:-80}"
 NAME="$(echo "$ID" | tr '[:upper:]' '[:lower:]')-pc"   # Webname; cam3.local belegt das iPhone selbst
+TS_SSID="${TIMESYNC_SSID:-CAMZEIT}"                    # WLAN des Zeit-Masters (tools/timeserver)
+TS_PSK="${TIMESYNC_PSK:-${TS_SSID}${TS_SSID}}"
+TS_SERVER=10.42.0.1
 
-if (( ${#PSK} < 8 )); then echo "Passwort muss mindestens 8 Zeichen haben (WPA2)."; exit 1; fi
+if (( ${#PSK} < 8 || ${#TS_PSK} < 8 )); then echo "Passwort muss mindestens 8 Zeichen haben (WPA2)."; exit 1; fi
 
 step() { echo; echo "==> $*"; }
 sudo -v   # Passwort einmal am Anfang abfragen
 
 # ---------------------------------------------------------------------------------------------------
-step "1/7 Pakete installieren"
+step "1/8 Pakete installieren"
 sudo apt-get update -qq
 PKGS=(ffmpeg python3-venv python3-pip avahi-daemon avahi-utils network-manager curl vainfo pciutils
       espeak-ng alsa-utils
@@ -58,7 +64,7 @@ sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq mbrola-de6 >/dev/null
 echo "GPU(s):"; sed 's/^/   /' <<<"$GPUS"
 
 # ---------------------------------------------------------------------------------------------------
-step "2/7 Python-Umgebung ($REPO/.venv)"
+step "2/8 Python-Umgebung ($REPO/.venv)"
 python3 -m venv "$REPO/.venv"
 "$REPO/.venv/bin/pip" install -q --upgrade pip
 "$REPO/.venv/bin/pip" install -q -r "$REPO/requirements.txt"
@@ -75,7 +81,7 @@ if [[ "${CLAUDE:-1}" == "1" ]]; then
 fi
 
 # ---------------------------------------------------------------------------------------------------
-step "3/7 Kamerazugriff (udev)"
+step "3/8 Kamerazugriff (udev)"
 # eigener Dateiname: eine vorhandene offizielle librealsense-Regel (99-realsense-libusb.rules) bleibt unangetastet
 sudo install -m 644 "$REPO/system/99-camrec-realsense.rules" /etc/udev/rules.d/
 sudo udevadm control --reload-rules
@@ -86,11 +92,11 @@ sudo udevadm trigger --action=add --subsystem-match=hid || true
 sudo udevadm settle || true
 
 # ---------------------------------------------------------------------------------------------------
-step "4/7 WLAN: Handy-Hotspot \"$ID\""
-# alte camrec-Verbindungen (z. B. andere ID) entfernen
+step "4/8 WLAN: Handy-Hotspot \"$ID\""
+# alte camrec-Verbindungen (z. B. andere ID) entfernen; das WLAN eines laufenden Zeit-Masters bleibt
 while read -r con; do
   [[ -n "$con" ]] && sudo nmcli connection delete "$con" >/dev/null
-done < <(nmcli -t -f NAME connection show | grep '^camrec-' || true)
+done < <(nmcli -t -f NAME connection show | grep -E '^camrec-(CAM|zeit$)' || true)
 sudo nmcli connection add type wifi con-name "camrec-$ID" ssid "$ID" \
   wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$PSK" \
   connection.autoconnect yes connection.autoconnect-priority 100 connection.autoconnect-retries 0 \
@@ -99,7 +105,53 @@ echo "   Verbindung camrec-$ID angelegt (SSID $ID, Passwort $PSK). Der Dienst we
 echo "   sobald er in Reichweite ist – auch weg von einem anderen WLAN."
 
 # ---------------------------------------------------------------------------------------------------
-step "5/7 Konfiguration (/etc/camrec.json)"
+step "5/8 Zeitabgleich: chrony, WLAN \"$TS_SSID\" des Zeit-Masters"
+# chrony ersetzt systemd-timesyncd
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq chrony >/dev/null
+CHRONYC="$(command -v chronyc)"
+sudo mkdir -p /etc/chrony/conf.d
+grep -Eq '^\s*(confdir|include)\s+/etc/chrony/conf.d' /etc/chrony/chrony.conf ||
+  echo "confdir /etc/chrony/conf.d" | sudo tee -a /etc/chrony/chrony.conf >/dev/null
+# solange dieser Laptop selbst Zeit-Master ist, liegt die Datei beiseite (tools/timeserver stellt sie zurück)
+CLIENT_CONF=/etc/chrony/conf.d/camrec-client.conf
+if nmcli -t -f NAME connection show --active | grep -qx camrec-zeitmaster; then
+  CLIENT_CONF=/etc/chrony/camrec-client.conf.aus-wegen-master
+fi
+sudo tee "$CLIENT_CONF" >/dev/null <<CONF
+# camrec: Uhr nach dem Zeit-Master (./start-time-server.sh auf dem Master-PC, WLAN "$TS_SSID").
+# Erreichbar nur, während der Laptop zum Abgleich im WLAN des Masters ist (Webapp, Tray, camrec zeit).
+server $TS_SERVER iburst minpoll 0 maxpoll 2 prefer
+CONF
+if [[ "${TIMESYNC_INTERNET:-0}" == "1" ]]; then
+  sudo sed -i -E 's/^#camrec# //' /etc/chrony/chrony.conf
+  echo "   Internet-Zeitserver bleiben an (TIMESYNC_INTERNET=1)"
+else
+  # sonst zieht ein Handy-Hotspot mit Internet die Uhr später langsam weg vom Master – mitten in der Aufnahme
+  sudo sed -i -E 's/^(pool|server|peer|sourcedir)([[:space:]])/#camrec# \1\2/' /etc/chrony/chrony.conf
+  echo "   Uhr folgt nur dem Zeit-Master (Internet-Zeitserver in /etc/chrony/chrony.conf mit #camrec# auskommentiert)"
+fi
+sudo systemctl enable chrony >/dev/null 2>&1 || true
+sudo systemctl restart chrony
+sudo nmcli connection add type wifi con-name camrec-zeit ssid "$TS_SSID" \
+  wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$TS_PSK" connection.autoconnect no \
+  ipv6.method ignore 802-11-wireless.powersave 2 >/dev/null
+# der Dienst darf genau diese chrony-Befehle (Uhr stellen) ohne Passwort
+SUDOERS_TMP="$(mktemp)"
+cat >"$SUDOERS_TMP" <<CONF
+# camrec: Zeitabgleich mit dem Zeit-Master (camrec/timesync.py)
+$USER_NAME ALL=(root) NOPASSWD: $CHRONYC -n online, $CHRONYC -n burst 4/8, $CHRONYC -n makestep
+CONF
+if sudo visudo -cqf "$SUDOERS_TMP"; then
+  sudo install -m 440 "$SUDOERS_TMP" /etc/sudoers.d/camrec-chrony
+else
+  echo "   WARNUNG: sudo-Regel für chrony ungültig – Zeitabgleich wird scheitern"
+fi
+rm -f "$SUDOERS_TMP"
+echo "   Verbindung camrec-zeit angelegt (SSID $TS_SSID, Passwort $TS_PSK, Master $TS_SERVER)."
+echo "   Der Dienst gleicht die Uhr ab, sobald der Zeit-Master in Reichweite ist (einmal pro Start, oder per Knopf)."
+
+# ---------------------------------------------------------------------------------------------------
+step "6/8 Konfiguration (/etc/camrec.json)"
 mkdir -p "$DATA_DIR"
 sudo tee /etc/camrec.json >/dev/null <<EOF
 {
@@ -111,13 +163,15 @@ sudo tee /etc/camrec.json >/dev/null <<EOF
   "color_quality": 22,
   "marker_size_m": 0.16,
   "sound": true,
-  "sound_volume": 100
+  "sound_volume": 100,
+  "timesync_ssid": "$TS_SSID",
+  "timesync_server": "$TS_SERVER"
 }
 EOF
 cat /etc/camrec.json | sed 's/^/   /'
 
 # ---------------------------------------------------------------------------------------------------
-step "6/7 Erlaubnisse für den Dienst (polkit: Ruhezustand blockieren, WLAN wechseln)"
+step "7/8 Erlaubnisse für den Dienst (polkit: Ruhezustand blockieren, WLAN wechseln)"
 # Ein Dienst ohne Anmeldesitzung darf den Deckel-Schalter sonst nicht blockieren.
 if [[ -d /etc/polkit-1/rules.d ]]; then
   sudo tee /etc/polkit-1/rules.d/50-camrec.rules >/dev/null <<EOF
@@ -161,7 +215,7 @@ if systemctl is-active --quiet ufw 2>/dev/null && sudo ufw status | grep -q "Sta
 fi
 
 # ---------------------------------------------------------------------------------------------------
-step "7/7 Dienst camrec"
+step "8/8 Dienst camrec"
 GROUPS_OK=""
 for g in video render plugdev audio systemd-journal adm; do getent group "$g" >/dev/null && GROUPS_OK+="$g "; done
 sudo tee /etc/systemd/system/camrec.service >/dev/null <<EOF
@@ -239,6 +293,7 @@ cat <<EOF
 Fertig – $ID ist eingerichtet.
 
   Handy-Hotspot:  Name "$ID", Passwort "$PSK"
+  Zeitabgleich:   mit dem Zeit-Master im WLAN "$TS_SSID" (Master-PC: ./start-time-server.sh)
   Webapp:         http://$NAME.local$( [[ "$PORT" == 80 ]] || echo ":$PORT" )
   Aufnahmen:      $DATA_DIR
   Befehle:        camrec status | start | stop | log | update

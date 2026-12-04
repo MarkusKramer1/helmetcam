@@ -99,12 +99,14 @@ class Tray:
         self.i_state = self._info(m)
         self.i_cam = self._info(m)
         self.i_wifi = self._info(m)
+        self.i_time = self._info(m)
         self.i_disk = self._info(m)
         self.i_alarms = [self._info(m) for _ in range(4)]
         m.append(Gtk.SeparatorMenuItem())
         self.i_rec = self._item(m, "● Aufnahme starten", self.toggle_recording)
         self.i_mark = self._item(m, "⚑ Marke setzen", lambda: self.post("/api/mark"))
         self.i_ack = self._item(m, "Alarm quittieren (Ansagen aus)", lambda: self.post("/api/ack"))
+        self.i_tsync = self._item(m, "Zeit mit Zeit-Master synchronisieren", lambda: self.post("/api/timesync"))
         m.append(Gtk.SeparatorMenuItem())
         self._item(m, "Webapp öffnen", lambda: self.run(["xdg-open", f"http://localhost:{self.port}"]))
 
@@ -120,6 +122,7 @@ class Tray:
         self._item(sm, "Ton testen", lambda: self.post("/api/soundtest"))
         sm.append(Gtk.SeparatorMenuItem())
         self.c_hot = self._check(sm, f"Automatisch mit Hotspot „{self.cam_id}“ verbinden", "auto_hotspot")
+        self.c_tsync = self._check(sm, "Einmal pro Start automatisch mit Zeit-Master abgleichen", "auto_timesync")
         self.r_awake_head, self.r_awake = self._radio(sm, "Ruhezustand/Deckel blockieren", "keep_awake",
                                                       list(AWAKE_TXT.items()))
 
@@ -229,8 +232,9 @@ class Tray:
             self.ind.set_icon_full("camrec-offline", "Dienst nicht erreichbar")
             self.ind.set_label("", "")
             self.i_state.set_label(f"{self.cam_id}: Dienst nicht erreichbar")
-            for it in (self.i_cam, self.i_wifi, self.i_disk, *self.i_alarms):
+            for it in (self.i_cam, self.i_wifi, self.i_time, self.i_disk, *self.i_alarms):
                 it.hide()
+            self.i_tsync.hide()
             self.i_rec.set_sensitive(False)
             self.i_mark.set_sensitive(False)
             self.i_ack.hide()
@@ -265,6 +269,7 @@ class Tray:
             self.i_wifi.show()
         else:
             self.i_wifi.hide()
+        self._render_time(st.get("timesync"), state in ("recording", "reconnecting"))
         bat = st.get("battery")
         disk = f"Speicher: {st.get('disk_free_gb', '?')} GB frei"
         if rec and rec.get("remaining_min") is not None:
@@ -308,10 +313,44 @@ class Tray:
                 self.r_vol[vol].set_active(True)
             self.r_vol_head.set_label(f"Lautstärke bei Alarmen: {vol} %" if vol else "Lautstärke bei Alarmen: System")
             self.c_hot.set_active(bool(s.get("auto_hotspot")))
+            self.c_tsync.set_active(bool(s.get("auto_timesync", True)))
             aw = s.get("keep_awake")
             if aw in self.r_awake:
                 self.r_awake[aw].set_active(True)
             self.r_awake_head.set_label(f"Ruhezustand blockieren: {AWAKE_TXT.get(aw, aw)}")
+
+    def _render_time(self, t, recording):
+        if not t:
+            self.i_time.hide()
+            self.i_tsync.hide()
+            return
+        if t["is_master"]:
+            txt = f"Zeit: dieser Laptop ist der Zeit-Master (WLAN „{t['ssid']}“)"
+        elif not t["available"]:
+            txt = f"Zeit: {t['problem']}"
+        elif t["busy"]:
+            txt = f"Zeit: Abgleich läuft – {t['phase']}"
+        elif t["synced"]:
+            ago = t["last"]["ago_s"] // 60
+            txt = f"Zeit: ✓ synchronisiert (vor {ago} min, {t['last']['offset_ms']:+.2f} ms)"
+            if t.get("error_bound_ms") is not None:
+                txt += f", Fehler jetzt ≤ ±{t['error_bound_ms']:.1f} ms"
+            if t.get("pending_recordings"):
+                txt += f" – {t['pending_recordings']} Aufnahme(n): Abweichung danach noch messen"
+        elif t["master_visible"]:
+            txt = f"Zeit: NICHT synchronisiert – Zeit-Master „{t['ssid']}“ erkannt"
+        else:
+            txt = "Zeit: NICHT synchronisiert – kein Zeit-Master in Reichweite"
+        if t.get("error") and not t["busy"]:
+            txt += f" (letzter Versuch: {t['error']})"
+        self.i_time.set_label(txt)
+        self.i_time.show()
+        can = t["available"] and t["master_visible"] and not t["is_master"]
+        self.i_tsync.set_visible(can)
+        self.i_tsync.set_sensitive(can and not t["busy"] and not recording)
+        self.i_tsync.set_label("Abweichung messen und neu abgleichen" if t.get("pending_recordings")
+                               else "Zeit erneut mit Zeit-Master synchronisieren" if t["synced"]
+                               else "Zeit mit Zeit-Master synchronisieren")
 
 
 def main():

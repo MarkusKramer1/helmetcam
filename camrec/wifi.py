@@ -3,6 +3,9 @@
 NetworkManager verbindet sich von selbst nur, wenn gerade kein anderes WLAN aktiv ist; eine höhere
 autoconnect-priority wirft ein bestehendes WLAN (z. B. eduroam) nicht raus. Daher prüft dieser Thread
 regelmäßig, ob die SSID sichtbar ist, und aktiviert dann die Verbindung camrec-<ID> selbst.
+
+Pausiert, solange der Zeitabgleich (timesync.py) .lock hält oder dieser Laptop selbst das Zeit-Master-WLAN
+aufspannt (Verbindung camrec-zeitmaster, siehe tools/timeserver).
 """
 import ipaddress
 import shutil
@@ -31,6 +34,9 @@ class HotspotWatcher:
         self.net = None         # Hotspot-Netz (ipaddress.IPv4Network), z. B. 172.20.10.0/28
         self.device = None
         self._last_msg = None
+        self.lock = threading.Lock()        # hält der Zeitabgleich, solange er im Master-WLAN ist
+        self._wake = threading.Event()
+        self.master_ap = False              # dieser Laptop ist der Zeit-Master (WLAN belegt)
         if shutil.which("nmcli") is None:
             log("nmcli fehlt – Hotspot wird nicht automatisch gewählt")
             return
@@ -50,9 +56,15 @@ class HotspotWatcher:
             log(msg)
             self._last_msg = msg
 
+    def kick(self):
+        """Gleich prüfen statt erst nach dem Intervall (z. B. nach dem Zeitabgleich)."""
+        self._wake.set()
+
     def _active(self):
         """(device, ip) der aktiven Hotspot-Verbindung oder (None, None)."""
-        for line in _nm("-t", "-f", "NAME,DEVICE", "connection", "show", "--active").splitlines():
+        lines = _nm("-t", "-f", "NAME,DEVICE", "connection", "show", "--active").splitlines()
+        self.master_ap = any(ln.rpartition(":")[0] == "camrec-zeitmaster" for ln in lines)
+        for line in lines:
             name, _, dev = line.rpartition(":")
             if name.replace("\\:", ":") == self.con:
                 ip = None
@@ -78,19 +90,24 @@ class HotspotWatcher:
         was = self.device is not None
         while True:
             try:
-                self._step()
+                with self.lock:
+                    self._step()
             except Exception as ex:
                 self._say(f"WLAN: {ex}")
             now = self.device is not None
             if now and not was and self.on_connect:
                 self.on_connect()
             was = now
-            time.sleep(self.interval)
+            self._wake.wait(self.interval)
+            self._wake.clear()
 
     def _step(self):
         self.device, self.ip = self._active()
         if not self.device:
             if not self.enabled:
+                return
+            if self.master_ap:
+                self._say("WLAN: dieser Laptop ist Zeit-Master – kein Wechsel auf den Hotspot")
                 return
             if not self._visible():
                 self._say(f"WLAN: Hotspot {self.ssid} nicht in Reichweite")

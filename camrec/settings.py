@@ -17,6 +17,7 @@ DEFAULTS = {
     "sound_volume": 100,      # Lautstärke für Warnungen/Alarme (0 = nicht anfassen)
     "sound_info": True,       # auch Infos ansagen ("Aufnahme läuft", "Kamera angeschlossen", ...)
     "auto_hotspot": True,     # selbst auf den Handy-Hotspot wechseln, sobald er in Reichweite ist
+    "auto_timesync": True,    # einmal pro Systemstart selbst mit dem Zeit-Master abgleichen, sobald er da ist
     "keep_awake": "always",   # Ruhezustand/Deckel blockieren: always | recording | never
 }
 CHOICES = {"keep_awake": ("always", "recording", "never")}

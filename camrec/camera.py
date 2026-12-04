@@ -147,6 +147,7 @@ class CameraService:
         self.last_result = None          # Zusammenfassung der zuletzt beendeten Aufnahme
         self.active_file = self.data_dir / ".aktive_aufnahme.json"  # fehlt nach sauberem Stopp; sonst Absturz
         self._resumed_after_crash = False
+        self.meta_extra = None           # callable -> dict, zusätzlich in meta.json (z. B. Zeitabgleich)
 
         # Vorschau
         self._jpeg_cache = {}
@@ -432,6 +433,7 @@ class CameraService:
             "session": self.session,
             "part": self.part,
             "created": datetime.now().isoformat(timespec="seconds"),
+            "t_start_unix": round(time.time(), 3),   # Laptop-Uhr; für zeit.json (Abweichung zum Zeit-Master)
             "device": self.device,
             "librealsense": getattr(rs, "__version__", "?"),
             "depth_scale_m": p.get_device().first_depth_sensor().get_depth_scale(),
@@ -440,6 +442,11 @@ class CameraService:
             "files": files,
             "marker": {"family": "apriltag_36h11", "size_m": self.marker_size},
         }
+        if self.meta_extra is not None:
+            try:
+                meta.update(self.meta_extra())
+            except Exception as ex:
+                log("meta.json: Zusatzangaben:", ex)
         (out / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False))
 
     def stop_recording(self, reason="gestoppt", user=True, announce=True):
@@ -475,7 +482,8 @@ class CameraService:
             rec["events"].close()
             dur = time.time() - rec["t0"]
             size = dir_size(rec["dir"])
-            summary = {"reason": reason, "duration_s": round(dur, 1), "size_bytes": size,
+            summary = {"reason": reason, "duration_s": round(dur, 1), "t_end_unix": round(time.time(), 3),
+                       "size_bytes": size,
                        "frames": {k: w.n for k, w in rec["writers"].items()},
                        "encoder_dropped": {k: w.dropped for k, w in rec["writers"].items()},
                        "camera_dropped": self.dropped - rec["dropped0"], "events": rec["n_events"],

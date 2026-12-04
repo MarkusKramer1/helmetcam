@@ -10,6 +10,8 @@
 #   camrec check <ordner>  Aufnahme prüfen (Bilder, Lücken, IMU, Tiefe)
 #   camrec off             Helmkamera ganz ausschalten, auch nach Neustart (Laptop normal nutzen)
 #   camrec on              wieder einschalten (Dienst, Hotspot, Tray-Symbol)
+#   camrec zeit            Abweichung zum Zeit-Master messen, Uhr neu abgleichen (WLAN-Wechsel ca. 1 min), Ergebnis
+#   camrec timeserver …    diesen PC zum Zeit-Master machen: start | stop | status (wie ./start-time-server.sh)
 set -euo pipefail
 REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 SELF="$REPO/tools/camrec"
@@ -47,13 +49,48 @@ desktop_set() {
   [[ -z "$v" ]] || echo "$k=$v" >>"$f"
 }
 
-hotspot_cons() { nmcli -t -f NAME connection show 2>/dev/null | grep '^camrec-' || true; }
+hotspot_cons() { nmcli -t -f NAME connection show 2>/dev/null | grep '^camrec-CAM' || true; }
 
 installed() {
   if ! systemctl cat camrec.service >/dev/null 2>&1; then
     echo "Die Helmkamera ist auf diesem Laptop nicht eingerichtet (erst: $REPO/setup.sh CAM1 … CAM5)."
     exit 1
   fi
+}
+
+# Zeitabgleich anstoßen und warten, bis er fertig ist
+zeit() {
+  local show='import sys,json
+t=json.load(sys.stdin).get("timesync") or {}
+if t.get("busy"): print("BUSY", t.get("phase",""))
+elif t.get("is_master"): print("Dieser Laptop ist der Zeit-Master.")
+elif t.get("synced"):
+    l=t["last"]
+    if l.get("before_ms") is not None:
+        print("Abweichung vor dem Abgleich: %+.3f ms" % l["before_ms"] + (" nach %.0f min, Drift %+.3f ppm"
+              % (l["since_s"] / 60, l["drift_ppm"]) if l.get("drift_ppm") is not None else " (erster Abgleich seit dem Start)"))
+    if l.get("recordings"): print("zeit.json geschrieben für:", " ".join(l["recordings"]))
+    print("Zeit synchronisiert vor %d s, Rest-Abweichung %+.3f ms, Fehler jetzt <= %s ms"
+          % (l["ago_s"], l["offset_ms"], t.get("error_bound_ms")))
+    print("Protokoll: zeitabgleich.csv im Aufnahmeordner")
+else: print("NICHT synchronisiert" + (" – Master erkannt" if t.get("master_visible") else " – kein Zeit-Master in Reichweite"))
+if t.get("error") and not t.get("busy"): print("Letzter Versuch fehlgeschlagen:", t["error"])'
+  local r
+  r="$(curl -sS -m 5 -X POST "$URL/api/timesync" 2>/dev/null)" || { echo "Webapp antwortet nicht ($URL) – camrec log" >&2; exit 1; }
+  if grep -q '"error"' <<<"$r"; then
+    python3 -c 'import sys,json; print("Geht gerade nicht:", json.load(sys.stdin)["error"])' <<<"$r" >&2; exit 1
+  fi
+  local last="" out
+  for _ in $(seq 120); do
+    out="$(curl -fsS -m 3 "$URL/api/status" 2>/dev/null | python3 -c "$show" 2>/dev/null || true)"
+    if [[ "$out" == BUSY* ]]; then
+      [[ "$out" == "$last" ]] || echo "${out#BUSY }"
+      last="$out"
+    elif [[ -n "$out" ]]; then
+      echo "$out"; return
+    fi
+    sleep 1
+  done
 }
 
 pause() { [[ "${PAUSE:-0}" == 1 ]] && read -rp $'\nEnter drücken zum Schließen ' _ || true; }
@@ -162,5 +199,7 @@ case "$cmd" in
   check)   shift; "$REPO/.venv/bin/python" "$REPO/tools/check_recording.py" "$@" ;;
   off|aus) trap pause EXIT; aus ;;
   on|an)   trap pause EXIT; an ;;
-  *)       sed -n '2,13p' "$0"; exit 1 ;;
+  zeit|timesync) zeit ;;
+  timeserver) shift; exec "$REPO/tools/timeserver" "$@" ;;
+  *)       sed -n '2,14p' "$0"; exit 1 ;;
 esac

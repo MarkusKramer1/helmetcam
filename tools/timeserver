@@ -1,0 +1,206 @@
+#!/usr/bin/env bash
+# Zeit-Master für die Helmkameras: eigenes WLAN + NTP-Server (chrony) auf einem beliebigen PC.
+#
+#   ./start-time-server.sh      einrichten (beim ersten Mal), starten, dann Laptops live anzeigen (Strg+C: Anzeige zu,
+#                               der Zeit-Master läuft weiter)
+#   ./stop-time-server.sh       Zeit-Master beenden, WLAN-Karte wieder normal
+#   tools/timeserver status     Zustand und Laptops, die sich die Zeit geholt haben (einmal)
+#   tools/timeserver watch      dasselbe, laufend
+#
+# WLAN "CAMZEIT", Passwort "CAMZEITCAMZEIT", Master-Adresse 10.42.0.1. Andere Werte: SSID=… PSK=… – dann auf den
+# Laptops ebenso (TIMESYNC_SSID=… TIMESYNC_PSK=… ./setup.sh CAMn).
+#
+# Läuft auf jedem Ubuntu-PC mit WLAN-Karte, auch auf einem Helmkamera-Laptop. Hat der PC Internet (z. B. per
+# LAN-Kabel), holt er sich selbst die genaue Zeit und gibt sie weiter; sonst gilt seine eigene Uhr als Referenz –
+# für den Abgleich der Kameras untereinander reicht das. Die WLAN-Karte ist währenddessen belegt
+# (eine bestehende WLAN-Verbindung wird getrennt).
+set -euo pipefail
+
+SSID="${SSID:-CAMZEIT}"
+PSK="${PSK:-${SSID}${SSID}}"
+ADDR=10.42.0.1
+NET=10.42.0.0/24
+CON=camrec-zeitmaster
+CONFDIR=/etc/chrony/conf.d
+MASTER_CONF=$CONFDIR/camrec-master.conf
+CLIENT_CONF=$CONFDIR/camrec-client.conf
+CLIENT_OFF=/etc/chrony/camrec-client.conf.aus-wegen-master   # außerhalb von conf.d, damit chrony sie nicht liest
+
+step() { echo; echo "==> $*"; }
+die() { echo "FEHLER: $*" >&2; exit 1; }
+
+wifi_dev() { nmcli -t -f DEVICE,TYPE device | awk -F: '$2=="wifi"{print $1; exit}'; }
+running() { nmcli -t -f NAME connection show --active 2>/dev/null | grep -qx "$CON"; }
+
+# Zeitquelle dieses PCs in Worten
+own_time() {
+  local t refid ref stratum leap
+  t="$(chronyc -n -c tracking 2>/dev/null || true)"
+  IFS=, read -r refid ref stratum _ _ _ _ _ _ _ _ _ _ leap <<<"$t"
+  if [[ -z "$t" ]]; then
+    echo "chrony läuft nicht"
+  elif [[ "$leap" == "Not synchronised" || "$refid" == 7F7F0101 || -z "$ref" || "$ref" == 127.* ]]; then
+    echo "eigene Uhr (keine Internet-Zeit) – reicht für den Abgleich der Kameras untereinander"
+  else
+    echo "Internet-Zeit von $ref (Stratum $stratum) – wird an die Laptops weitergegeben"
+  fi
+}
+
+show() {
+  local dev leases now
+  dev="$(nmcli -g GENERAL.DEVICES connection show "$CON" 2>/dev/null || true)"
+  if ! running; then
+    echo "Zeit-Master: AUS   (starten: ./start-time-server.sh)"
+    return
+  fi
+  echo "Zeit-Master: AN   WLAN \"$SSID\" (Passwort \"$PSK\") auf $dev, NTP-Server $ADDR"
+  echo "Zeitquelle:  $(own_time)"
+  echo
+  leases="/var/lib/NetworkManager/dnsmasq-$dev.leases"
+  now="$(date +%s)"
+  # IP -> Name aus den DHCP-Leases, NTP-Abrufe aus chrony (braucht sudo; ohne nur die WLAN-Liste)
+  declare -A name=() ntp=() last=()
+  if [[ -r "$leases" ]]; then
+    while read -r _ _ ip host _; do name[$ip]="$host"; done <"$leases"
+  fi
+  if sudo -n true 2>/dev/null; then
+    while IFS=, read -r ip n _ _ _ l _; do
+      [[ "$ip" == 10.42.0.* ]] || continue
+      ntp[$ip]="$n"; last[$ip]="$l"
+    done < <(sudo -n chronyc -n -c clients 2>/dev/null || true)
+  fi
+  local ips
+  ips="$(printf '%s\n' "${!name[@]}" "${!ntp[@]}" | sort -u -t. -k4,4n | grep . || true)"
+  if [[ -z "$ips" ]]; then
+    echo "Noch kein Laptop verbunden. Die Helmkamera-Laptops gleichen sich ab, sobald sie das WLAN sehen"
+    echo "(automatisch einmal pro Start, oder in der Webapp: „Jetzt mit Zeit-Master synchronisieren“)."
+    return
+  fi
+  printf '%-16s %-22s %s\n' "IP" "Laptop" "Zeit abgeholt"
+  for ip in $ips; do
+    local z="noch nicht"
+    if [[ -n "${ntp[$ip]:-}" && "${ntp[$ip]}" != 0 ]]; then
+      z="${ntp[$ip]} NTP-Anfragen, zuletzt vor ${last[$ip]:-?} s"
+    fi
+    printf '%-16s %-22s %s\n' "$ip" "${name[$ip]:-?}" "$z"
+  done
+  echo
+  echo "Ob die Uhr eines Laptops stimmt, zeigt seine Webapp (Karte „Zeit“) bzw. sein Tray-Symbol."
+}
+
+watch_loop() {
+  sudo -v 2>/dev/null || true
+  trap 'echo; echo "Anzeige beendet – der Zeit-Master läuft weiter. Beenden: ./stop-time-server.sh"; exit 0' INT
+  while true; do
+    local out
+    out="$(show)"
+    clear
+    echo "$out"
+    echo
+    echo "(aktualisiert $(date +%H:%M:%S) – Strg+C schließt nur diese Anzeige)"
+    sudo -n -v 2>/dev/null || true
+    sleep 3
+  done
+}
+
+start() {
+  [[ $EUID -ne 0 ]] || die "bitte als normaler Benutzer starten (ohne sudo) – sudo wird selbst aufgerufen"
+  command -v nmcli >/dev/null || die "NetworkManager (nmcli) fehlt"
+  (( ${#PSK} >= 8 )) || die "Passwort braucht mindestens 8 Zeichen (WPA2)"
+  local dev
+  dev="$(wifi_dev)"
+  [[ -n "$dev" ]] || die "keine WLAN-Karte gefunden"
+  sudo -v
+
+  step "1/4 chrony (NTP-Server)"
+  if ! command -v chronyd >/dev/null || ! command -v iw >/dev/null; then
+    sudo apt-get update -qq
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq chrony iw >/dev/null
+  fi
+  if command -v iw >/dev/null && ! iw list 2>/dev/null | grep -A15 'Supported interface modes' | grep -q '\* AP$'; then
+    echo "   Warnung: die WLAN-Karte meldet keinen Access-Point-Modus – Start kann scheitern"
+  fi
+  sudo mkdir -p "$CONFDIR"
+  if ! grep -Eq "^\s*(confdir|include)\s+$CONFDIR" /etc/chrony/chrony.conf; then
+    echo "confdir $CONFDIR" | sudo tee -a /etc/chrony/chrony.conf >/dev/null
+  fi
+  # ist dieser PC auch eine Helmkamera, folgt er sonst selbst dem Master (also sich selbst) – solange aus
+  if [[ -f "$CLIENT_CONF" ]]; then
+    sudo mv "$CLIENT_CONF" "$CLIENT_OFF"
+    echo "   Helmkamera-Einstellung (folgt dem Master) pausiert, bis ./stop-time-server.sh"
+  fi
+  sudo tee "$MASTER_CONF" >/dev/null <<EOF
+# camrec Zeit-Master (tools/timeserver): NTP für die Helmkamera-Laptops im WLAN "$SSID"
+# mit Internet: genaue Zeit aus dem Netz holen und weitergeben
+pool ntp.ubuntu.com iburst maxsources 4
+# ohne Internet: die eigene Uhr gilt als Referenz
+local stratum 10
+allow $NET
+EOF
+  sudo systemctl enable --now chrony >/dev/null 2>&1 || true
+  sudo systemctl restart chrony
+  echo "   chrony läuft, erlaubt $NET"
+
+  step "2/4 WLAN \"$SSID\" auf $dev"
+  local other
+  other="$(nmcli -t -f NAME,TYPE,DEVICE connection show --active | awk -F: -v d="$dev" '$3==d && $1!="'"$CON"'"{print $1}')"
+  [[ -z "$other" ]] || echo "   bisherige WLAN-Verbindung \"$other\" wird dafür getrennt"
+  sudo nmcli connection delete "$CON" >/dev/null 2>&1 || true
+  sudo nmcli connection add type wifi ifname "$dev" con-name "$CON" ssid "$SSID" \
+    connection.autoconnect no \
+    802-11-wireless.mode ap 802-11-wireless.band bg 802-11-wireless.channel 6 802-11-wireless.powersave 2 \
+    wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$PSK" wifi-sec.proto rsn wifi-sec.pairwise ccmp wifi-sec.group ccmp \
+    ipv4.method shared ipv4.addresses "$ADDR/24" ipv6.method disabled >/dev/null
+  if ! sudo nmcli --wait 30 connection up "$CON" >/dev/null; then
+    die "WLAN konnte nicht gestartet werden (WLAN-Karte kann keinen Access Point?). Log: journalctl -u NetworkManager -n 50"
+  fi
+  echo "   WLAN läuft (Laptops bekommen Adressen 10.42.0.x, Master ist $ADDR)"
+
+  step "3/4 Firewall"
+  if systemctl is-active --quiet ufw 2>/dev/null && sudo ufw status | grep -q "Status: active"; then
+    sudo ufw allow in on "$dev" to any port 123 proto udp >/dev/null
+    sudo ufw allow in on "$dev" to any port 67 proto udp >/dev/null
+    sudo ufw allow in on "$dev" to any port 53 >/dev/null
+    echo "   ufw: NTP, DHCP und DNS auf $dev freigegeben"
+  else
+    echo "   keine aktive Firewall"
+  fi
+
+  step "4/4 Zeitquelle"
+  sleep 3
+  echo "   $(own_time)"
+
+  cat <<EOF
+
+Zeit-Master läuft:  WLAN "$SSID", Passwort "$PSK", NTP-Server $ADDR
+Die Helmkamera-Laptops in Reichweite gleichen sich von selbst ab (einmal pro Start) oder per Knopf in der Webapp.
+Beenden:            ./stop-time-server.sh
+EOF
+  if [[ -t 1 && "${1:-}" != "--no-watch" ]]; then
+    echo; echo "Laptops werden gleich live angezeigt …"; sleep 4
+    watch_loop
+  fi
+}
+
+stop() {
+  sudo -v
+  if running; then
+    sudo nmcli connection down "$CON" >/dev/null || true
+    echo "WLAN \"$SSID\" beendet"
+  fi
+  sudo rm -f "$MASTER_CONF"
+  if [[ -f "$CLIENT_OFF" ]]; then
+    sudo mv "$CLIENT_OFF" "$CLIENT_CONF"
+    echo "Helmkamera-Einstellung (folgt dem Master) wieder aktiv"
+  fi
+  if systemctl is-active --quiet chrony 2>/dev/null; then sudo systemctl restart chrony; fi
+  echo "Zeit-Master ist aus. Die WLAN-Karte verbindet sich wieder mit den üblichen Netzen."
+}
+
+case "${1:-start}" in
+  start)  shift || true; start "$@" ;;
+  stop)   stop ;;
+  status) show ;;
+  watch)  watch_loop ;;
+  *)      sed -n '2,13p' "$0"; exit 1 ;;
+esac

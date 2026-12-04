@@ -9,6 +9,10 @@
 
 Zeiten: globale Gerätezeit in Sekunden (Host-Uhr-Domäne der librealsense, über alle Streams konsistent).
 Kalibrierung (Intrinsik, Extrinsik, depth_scale) steht in r.meta.
+
+Mehrere Kameras auf eine Zeit bringen (Zeit-Master, siehe README „Zeitabgleich“):
+    t_master = r.to_master(t)      # Laptop-Uhr -> Uhr des Zeit-Masters, aus zeit.json (Drift-Modell)
+    r.zeit                         # zeit.json oder None (Abweichung danach noch nicht gemessen)
 Benötigt ffmpeg im PATH.
 """
 import json
@@ -65,6 +69,20 @@ class Recording:
         self.meta = json.loads((self.dir / "meta.json").read_text())
         self.files = self.meta["files"]
         self._ts = {}
+        zp = self.dir / "zeit.json"
+        self.zeit = json.loads(zp.read_text()) if zp.exists() else None
+
+    def time_offset(self, t):
+        """Abweichung Laptop-Uhr − Master-Uhr in Sekunden zur Laptop-Zeit t (Skalar oder Array)."""
+        if self.zeit is None:
+            raise ValueError(f"{self.dir.name}: keine zeit.json – Abweichung nach der Aufnahme nicht gemessen "
+                             "(Laptop mit dem Zeit-Master abgleichen: Webapp, Tray oder `camrec zeit`)")
+        m = self.zeit["modell"]
+        return m["a_s"] + m["b"] * (np.asarray(t, dtype=float) - m["t0"])
+
+    def to_master(self, t):
+        """Zeitstempel (Laptop-Uhr, z. B. aus timestamps()/imu()) -> Uhr des Zeit-Masters."""
+        return np.asarray(t, dtype=float) - self.time_offset(t)
 
     def _name(self, key):
         return self.ALIASES[key.lower()]
