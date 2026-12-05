@@ -16,7 +16,7 @@ fi
 sudo systemctl daemon-reload
 pkill -f "[c]amrec_tray.py" 2>/dev/null || true
 rm -f "$HOME/.config/autostart/camrec-tray.desktop" "$HOME/.local/share/applications/camrec-tray.desktop"
-while read -r con; do
-  [[ -n "$con" ]] && sudo nmcli connection delete "$con" >/dev/null
-done < <(nmcli -t -f NAME connection show | grep '^camrec-' || true)
+while IFS=: read -r uuid name; do
+  [[ -n "$uuid" ]] && { sudo nmcli connection delete uuid "$uuid" >/dev/null || true; }
+done < <(nmcli -t -f UUID,NAME connection show | grep -E '^[^:]+:camrec-' || true)
 echo "Entfernt. Aufnahmen (~/camrec_data) und dieses Repo bleiben bestehen."

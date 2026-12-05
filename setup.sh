@@ -94,9 +94,11 @@ sudo udevadm settle || true
 # ---------------------------------------------------------------------------------------------------
 step "4/8 WLAN: Handy-Hotspot \"$ID\""
 # alte camrec-Verbindungen (z. B. andere ID) entfernen; das WLAN eines laufenden Zeit-Masters bleibt
-while read -r con; do
-  [[ -n "$con" ]] && sudo nmcli connection delete "$con" >/dev/null
-done < <(nmcli -t -f NAME connection show | grep -E '^camrec-(CAM|zeit$)' || true)
+# per UUID löschen: gleichnamige Doppel (z. B. aus einem abgebrochenen Lauf) würden sonst beim ersten
+# "delete <name>" alle zusammen verschwinden und der zweite Aufruf mit "unknown connection" scheitern
+while IFS=: read -r uuid name; do
+  [[ -n "$uuid" ]] && { sudo nmcli connection delete uuid "$uuid" >/dev/null || true; }
+done < <(nmcli -t -f UUID,NAME connection show | grep -E '^[^:]+:camrec-(CAM|zeit$)' || true)
 sudo nmcli connection add type wifi con-name "camrec-$ID" ssid "$ID" \
   wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$PSK" \
   connection.autoconnect yes connection.autoconnect-priority 100 connection.autoconnect-retries 0 \
