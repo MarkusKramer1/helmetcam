@@ -235,6 +235,25 @@ t, gyro = r.imu("gyro")
 Prüfen: `camrec check ~/camrec_data/CAM3_20261203_101500`
 Kopieren: `rsync -a --info=progress2 cam3-laptop:camrec_data/ /ziel/`
 
+### In die Nextcloud laden (MR Dynamic SLAM Dataset)
+
+```bash
+tools/upload_nextcloud.py --link https://…/s/<token>   # einmal pro Rechner: Ablage-Link (bei Markus erfragen)
+tools/upload_nextcloud.py 2026-12-05 --dry-run         # zeigt Aufnahmen und was noch fehlt
+tools/upload_nextcloud.py 2026-12-05                   # hochladen (abgebrochen? einfach erneut starten)
+```
+
+Ziel ist ein Nextcloud-Ablage-Link („Dateien ablegen“) auf den Ordner `helmet_cams` des Datasets, darin
+`<JJJJ-MM-TT>/CAMn/<aufnahme>/` plus je Kamera und Tag `aufnahmen.csv` (Übersicht) und `zeitabgleich.csv`
+(Drift-Messungen). Der Link steht nicht im Repo, nur lokal in `~/.config/helmetcam/nextcloud.json`.
+Die Kamera kommt aus `meta.json`, deshalb geht es direkt auf jedem Helmkamera-Laptop oder auf einem PC mit
+eingesammelten Ordnern (`--quelle /pfad/CAM3 --quelle /pfad/CAM4`). Testaufnahmen auslassen: `--min-dauer 60`;
+nur einzelne Kameras: `--nur CAM2`.
+
+Über den Link sieht man nicht, was schon oben liegt. Was hochgeladen ist, steht deshalb in
+`~/.local/state/helmetcam/nextcloud_uploads.json` – diese Datei nicht löschen, sonst landen Dateien doppelt
+in der Nextcloud. Dieselben Aufnahmen also nur von einem Rechner hochladen.
+
 ## Befehle
 
 ```
