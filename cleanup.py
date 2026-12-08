@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Helmkamera-Laptop aufräumen, nachdem die Aufnahmen in der Nextcloud sind.
 
-    ./cleanup.py --dry-run     zeigt nur, was gelöscht würde
-    ./cleanup.py               löscht nach Rückfrage (Eingabe „löschen“)
+    ./cleanup.py --dry-run               zeigt nur, was gelöscht würde
+    ./cleanup.py                         löscht nach Rückfrage (Eingabe „löschen“)
+    ./cleanup.py 2026-12-05 --dry-run    nur Aufnahmen dieses Tages prüfen, alle anderen ungeprüft löschen
 
-1. Prüft jede Aufnahme, bevor sie gelöscht wird:
+1. Prüft jede Aufnahme, bevor sie gelöscht wird (mit Tag JJJJ-MM-TT nur die Aufnahmen dieses Tages –
+   Aufnahmen anderer Tage werden dann OHNE Prüfung gelöscht, z. B. Tests vor dem Dataset):
    - Ist der Freigabelink lesbar, direkt auf dem Server: jede lokale Datei muss dort mit gleicher Größe
      liegen, und wo der Server eine SHA1-Prüfsumme hat, muss sie zur lokalen Datei passen.
    - Ist er nur zum Hochladen freigegeben („Dateien ablegen“), gegen das Upload-Journal von
@@ -184,11 +186,15 @@ def recording_active(ddir):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
+    ap.add_argument("tag", nargs="?", help="Aufnahmetag JJJJ-MM-TT: nur diesen prüfen, andere Tage ungeprüft löschen")
     ap.add_argument("--dry-run", action="store_true", help="nur anzeigen")
     ap.add_argument("--behalten", action="store_true",
                     help="nicht hochgeladene Aufnahmen liegen lassen statt abzubrechen")
     ap.add_argument("--nur-daten", action="store_true", help="Software und Repo nicht entfernen")
     a = ap.parse_args()
+    tag = a.tag.replace("-", "") if a.tag else None
+    if tag and not re.fullmatch(r"\d{8}", tag):
+        sys.exit("Tag als JJJJ-MM-TT angeben, z. B. 2026-12-05")
 
     if not a.nur_daten:
         dirty = subprocess.run(["git", "-C", str(REPO), "status", "--porcelain"],
@@ -213,15 +219,23 @@ def main():
         print(f"Prüfung: Server nicht lesbar (Link nur zum Hochladen oder keiner) → Upload-Journal {JOURNAL}"
               f" ({len(uploaded)} Dateien)" if uploaded else
               f"Prüfung: Server nicht lesbar und kein Upload-Journal ({JOURNAL})")
-    weg, bleibt = [], []
+    weg, bleibt, ungeprueft = [], [], []
     for d in sessions:
-        (bleibt if check(d, uploaded, server) else weg).append(d)
+        if tag and SESSION_RE.match(d.name).group(2) != tag:
+            ungeprueft.append(d)
+        else:
+            (bleibt if check(d, uploaded, server) else weg).append(d)
     zeit = ddir / "zeitabgleich.csv"
     zeit_ok = zeit.exists() and hashlib.sha1(zeit.read_bytes()).hexdigest() in sums
 
     if weg:
         print(f"\nVollständig oben, wird gelöscht ({len(weg)}, {human(sum(map(size_of, weg)))}):")
         for d in weg:
+            print(f"  {d.name}")
+    if ungeprueft:
+        print(f"\nAndere Tage als {a.tag}, wird OHNE Prüfung gelöscht ({len(ungeprueft)}, "
+              f"{human(sum(map(size_of, ungeprueft)))}):")
+        for d in ungeprueft:
             print(f"  {d.name}")
     if bleibt:
         print(f"\nNICHT (vollständig) hochgeladen ({len(bleibt)}, {human(sum(map(size_of, bleibt)))}):")
@@ -250,7 +264,7 @@ def main():
     if a.dry_run:
         print("\n--dry-run: nichts gelöscht.")
         return
-    if not weg and a.nur_daten and not zeit_ok:
+    if not weg and not ungeprueft and a.nur_daten and not zeit_ok:
         print("\nNichts zu tun.")
         return
     if input("\nZum Ausführen „löschen“ eingeben: ").strip().lower() != "löschen":
@@ -259,7 +273,7 @@ def main():
     claude_used = any((ddir / n).exists() for n in (".claude_chat.json", ".claude_remote"))
 
     # 1. Daten
-    for d in weg:
+    for d in weg + ungeprueft:
         shutil.rmtree(d)
         print(f"gelöscht: {d.name}")
     if zeit_ok:

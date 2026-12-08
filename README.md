@@ -270,6 +270,7 @@ in der Nextcloud. Dieselben Aufnahmen also nur von einem Rechner hochladen.
 ```bash
 ./cleanup.py --dry-run      # zeigt, was gelöscht würde
 ./cleanup.py                # löscht nach Eingabe „löschen“; --nur-daten lässt die Software stehen
+./cleanup.py 2026-12-05     # nur diesen Tag prüfen, Aufnahmen aller anderen Tage ungeprüft mitlöschen
 ```
 
 Gelöscht wird eine Aufnahme nur, wenn jede Datei oben ist: bei lesbarem Freigabelink direkt auf dem Server
