@@ -254,6 +254,19 @@ nur einzelne Kameras: `--nur CAM2`.
 `~/.local/state/helmetcam/nextcloud_uploads.json` – diese Datei nicht löschen, sonst landen Dateien doppelt
 in der Nextcloud. Dieselben Aufnahmen also nur von einem Rechner hochladen.
 
+### Laptop danach aufräumen
+
+```bash
+./cleanup.py --dry-run      # zeigt, was gelöscht würde
+./cleanup.py                # löscht nach Eingabe „löschen“; --nur-daten lässt die Software stehen
+```
+
+Gelöscht wird eine Aufnahme nur, wenn jede Datei oben ist: bei lesbarem Freigabelink direkt auf dem Server
+geprüft (Größe, SHA1), sonst über das Upload-Journal. Liegt noch etwas nur lokal, bricht das Skript ab
+(`--behalten` lässt es liegen und räumt den Rest auf). Danach entfernt es die Software (`uninstall.sh`, Link,
+Journal, dieses Repo) und fragt, ob Claude Code abgemeldet werden soll. Ein Repo mit nicht gepushten
+Änderungen löscht es nicht.
+
 ## Befehle
 
 ```
