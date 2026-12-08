@@ -14,10 +14,18 @@
 # LAN-Kabel), holt er sich selbst die genaue Zeit und gibt sie weiter; sonst gilt seine eigene Uhr als Referenz –
 # für den Abgleich der Kameras untereinander reicht das. Die WLAN-Karte ist währenddessen belegt
 # (eine bestehende WLAN-Verbindung wird getrennt).
+#
+# Auf einem Helmkamera-Laptop installiert setup.sh eine root-eigene Kopie als /usr/local/sbin/camrec-timeserver
+# (WLAN-Name/Passwort aus /etc/camrec-timeserver.conf). Der Dienst startet und beendet damit den Zeit-Master auf
+# Knopfdruck in der Webapp: sudo -n camrec-timeserver start --no-watch | stop (sudo-Regel von setup.sh).
 set -euo pipefail
 
-SSID="${SSID:-CAMZEIT}"
-PSK="${PSK:-${SSID}${SSID}}"
+CONF_FILE=/etc/camrec-timeserver.conf    # von setup.sh: CONF_SSID=… CONF_PSK=… (wie bei den Laptops)
+CONF_SSID="" CONF_PSK=""
+# shellcheck disable=SC1090
+[[ -r "$CONF_FILE" ]] && source "$CONF_FILE"
+SSID="${SSID:-${CONF_SSID:-CAMZEIT}}"
+PSK="${PSK:-${CONF_PSK:-${SSID}${SSID}}}"
 ADDR=10.42.0.1
 NET=10.42.0.0/24
 CON=camrec-zeitmaster
@@ -104,7 +112,6 @@ watch_loop() {
 }
 
 start() {
-  [[ $EUID -ne 0 ]] || die "bitte als normaler Benutzer starten (ohne sudo) – sudo wird selbst aufgerufen"
   command -v nmcli >/dev/null || die "NetworkManager (nmcli) fehlt"
   (( ${#PSK} >= 8 )) || die "Passwort braucht mindestens 8 Zeichen (WPA2)"
   local dev

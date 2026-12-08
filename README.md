@@ -85,6 +85,17 @@ tools/timeserver status    # wer hat sich die Zeit schon geholt?
 Hat der Master Internet (z. B. LAN-Kabel), holt er sich selbst die genaue Zeit und gibt sie weiter; ohne Internet gilt seine
 eigene Uhr – für den Abgleich der Kameras untereinander reicht das. Die WLAN-Karte des Masters ist währenddessen belegt.
 
+**Ein Helmkamera-Laptop als Master, per Handy:** In der Webapp (Karte **Zeit**) gibt es den Knopf
+**„Diesen Laptop zum Zeit-Master machen“**, solange kein anderer Master in Reichweite ist und keine Aufnahme läuft.
+Der Laptop verlässt dann den Handy-Hotspot und spannt selbst `CAMZEIT` auf. Das Handy erreicht ihn danach nur noch dort:
+Handy mit `CAMZEIT` (Passwort `CAMZEITCAMZEIT`) verbinden – den eigenen Hotspot dafür ggf. ausschalten – und
+**`http://10.42.0.1`** öffnen. Dort **„Zeit-Master beenden“**: der Laptop kehrt zum Handy-Hotspot zurück
+(Hotspot wieder einschalten, `camN-pc.local` öffnen). Die Webapp zeigt beides vorher an.
+Aufnahmen, die der Laptop als Master macht, brauchen keine `zeit.json` (seine Uhr ist die Referenz,
+`Recording.to_master()` lässt die Zeitstempel unverändert).
+Dafür richtet `setup.sh` eine root-eigene Kopie `/usr/local/sbin/camrec-timeserver` samt sudo-Regel ein – nach
+Änderungen an `tools/timeserver` (meldet `camrec update`) `./setup.sh CAMn` erneut ausführen.
+
 **An den Helmkamera-Laptops** (einmal `./setup.sh CAMn` erneut ausführen, das installiert chrony):
 
 - Der Dienst sucht alle 20 s nach dem WLAN `CAMZEIT`. Webapp (Karte **Zeit**) und Tray-Symbol zeigen:

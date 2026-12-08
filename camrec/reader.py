@@ -74,6 +74,8 @@ class Recording:
 
     def time_offset(self, t):
         """Abweichung Laptop-Uhr − Master-Uhr in Sekunden zur Laptop-Zeit t (Skalar oder Array)."""
+        if self.zeit is None and (self.meta.get("timesync") or {}).get("is_master"):
+            return np.zeros_like(np.asarray(t, dtype=float))   # Laptop war selbst der Zeit-Master
         if self.zeit is None:
             raise ValueError(f"{self.dir.name}: keine zeit.json – Abweichung nach der Aufnahme nicht gemessen "
                              "(Laptop mit dem Zeit-Master abgleichen: Webapp, Tray oder `camrec zeit`)")

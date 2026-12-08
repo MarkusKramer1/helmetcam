@@ -43,7 +43,7 @@ sudo -v   # Passwort einmal am Anfang abfragen
 # ---------------------------------------------------------------------------------------------------
 step "1/8 Pakete installieren"
 sudo apt-get update -qq
-PKGS=(ffmpeg python3-venv python3-pip avahi-daemon avahi-utils network-manager curl vainfo pciutils
+PKGS=(ffmpeg python3-venv python3-pip avahi-daemon avahi-utils network-manager iw curl vainfo pciutils
       espeak-ng alsa-utils
       python3-gi gir1.2-ayatanaappindicator3-0.1 gnome-shell-extension-appindicator libnotify-bin)
 GPUS="$(lspci -nn 2>/dev/null | grep -Ei 'vga|3d|display' || true)"
@@ -137,11 +137,19 @@ sudo systemctl restart chrony
 sudo nmcli connection add type wifi con-name camrec-zeit ssid "$TS_SSID" \
   wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$TS_PSK" connection.autoconnect no \
   ipv6.method ignore 802-11-wireless.powersave 2 >/dev/null
-# der Dienst darf genau diese chrony-Befehle (Uhr stellen) ohne Passwort
+# Zeit-Master per Knopf in der Webapp: root-eigene Kopie von tools/timeserver (die im Repo ist für den Benutzer
+# schreibbar und darf daher nicht ohne Passwort als root laufen), WLAN-Name/Passwort wie oben
+TS_HELPER=/usr/local/sbin/camrec-timeserver
+sudo install -m 755 -o root -g root "$REPO/tools/timeserver" "$TS_HELPER"
+printf 'CONF_SSID=%q\nCONF_PSK=%q\n' "$TS_SSID" "$TS_PSK" | sudo tee /etc/camrec-timeserver.conf >/dev/null
+sudo chmod 644 /etc/camrec-timeserver.conf
+# der Dienst darf genau diese Befehle ohne Passwort: chrony (Uhr stellen), Zeit-Master an/aus
 SUDOERS_TMP="$(mktemp)"
 cat >"$SUDOERS_TMP" <<CONF
 # camrec: Zeitabgleich mit dem Zeit-Master (camrec/timesync.py)
 $USER_NAME ALL=(root) NOPASSWD: $CHRONYC -n online, $CHRONYC -n burst 4/8, $CHRONYC -n makestep
+# camrec: diesen Laptop per Webapp zum Zeit-Master machen (camrec/timesync.py, tools/timeserver)
+$USER_NAME ALL=(root) NOPASSWD: $TS_HELPER start --no-watch, $TS_HELPER stop
 CONF
 if sudo visudo -cqf "$SUDOERS_TMP"; then
   sudo install -m 440 "$SUDOERS_TMP" /etc/sudoers.d/camrec-chrony
@@ -150,6 +158,7 @@ else
 fi
 rm -f "$SUDOERS_TMP"
 echo "   Verbindung camrec-zeit angelegt (SSID $TS_SSID, Passwort $TS_PSK, Master $TS_SERVER)."
+echo "   Zeit-Master per Webapp möglich ($TS_HELPER; nach Änderungen an tools/timeserver setup.sh erneut ausführen)."
 echo "   Der Dienst gleicht die Uhr ab, sobald der Zeit-Master in Reichweite ist (einmal pro Start, oder per Knopf)."
 
 # ---------------------------------------------------------------------------------------------------
@@ -167,6 +176,7 @@ sudo tee /etc/camrec.json >/dev/null <<EOF
   "sound": true,
   "sound_volume": 100,
   "timesync_ssid": "$TS_SSID",
+  "timesync_psk": "$TS_PSK",
   "timesync_server": "$TS_SERVER"
 }
 EOF

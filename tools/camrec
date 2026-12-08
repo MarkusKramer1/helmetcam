@@ -190,6 +190,9 @@ case "$cmd" in
   restart) systemctl --no-ask-password restart camrec 2>/dev/null || sudo systemctl restart camrec ;;
   update)  git -C "$REPO" pull --ff-only
            "$REPO/.venv/bin/pip" install -q -r "$REPO/requirements.txt"
+           if [[ -e /usr/local/sbin/camrec-timeserver ]] && ! cmp -s "$REPO/tools/timeserver" /usr/local/sbin/camrec-timeserver; then
+             echo "Hinweis: tools/timeserver geändert – für den Zeit-Master-Knopf einmal $REPO/setup.sh $(python3 -c 'import json;print(json.load(open("/etc/camrec.json"))["cam_id"])' 2>/dev/null || echo CAMn) ausführen"
+           fi
            if systemctl is-enabled --quiet camrec 2>/dev/null; then
              { systemctl --no-ask-password restart camrec 2>/dev/null || sudo systemctl restart camrec; } &&
                echo "aktualisiert und neu gestartet"

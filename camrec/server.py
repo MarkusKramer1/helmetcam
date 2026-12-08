@@ -7,6 +7,8 @@
     GET  /api/recordings    letzte Aufnahmen
     POST /api/start | /api/stop | /api/mark (?label=...)
     POST /api/timesync      Uhr mit dem Zeit-Master abgleichen (Stand in /api/status unter "timesync")
+    POST /api/timemaster?on=1|0   diesen Laptop zum Zeit-Master machen / Zeit-Master beenden
+                            (nur lokal, aus dem Handy-Hotspot oder aus dem WLAN des Masters selbst)
 """
 import argparse
 import json
@@ -148,6 +150,15 @@ def make_handler(cam, alarms, claude, chat, claude_allowed, index_html, settings
                         return self._send(409, {"error": "Zeitabgleich nicht verfügbar"})
                     timesync.start()
                     return self._send(200, {"ok": True, "timesync": timesync.status()})
+                elif u.path == "/api/timemaster":
+                    if timesync is None:
+                        return self._send(409, {"error": "Zeitabgleich nicht verfügbar"})
+                    ip = self.client_address[0]
+                    if not (claude_allowed(ip) or timesync.in_master_net(ip)):
+                        return self._send(403, {"error": "Zeit-Master nur lokal, aus dem Hotspot oder aus dem "
+                                                         "WLAN des Masters schaltbar"})
+                    timesync.set_master(q.get("on", ["1"])[0] not in ("0", "false", "aus"))
+                    return self._send(200, {"ok": True, "timesync": timesync.status()})
                 elif u.path == "/api/ack":
                     alarms.ack()
                 elif u.path == "/api/soundtest":
@@ -229,6 +240,12 @@ def main():
         def status(self):
             return ts_ref["ts"].status()
 
+        def set_master(self, on):
+            return ts_ref["ts"].set_master(on)
+
+        def in_master_net(self, ip):
+            return ts_ref["ts"].in_master_net(ip)
+
     srv = ThreadingHTTPServer(("0.0.0.0", int(cfg["port"])),
                               make_handler(cam, alarms, claude, chat, claude_allowed, index_html, settings,
                                            extra_status, _TimeSyncProxy()))
@@ -255,7 +272,9 @@ def main():
             sp.say("info", "Ton an.")
     settings.listeners.append(apply)
     if not args.no_mdns:
-        MdnsPublisher(cfg["cam_id"], int(cfg["port"]), ip_source=(lambda: wifi.ip) if wifi else None)
+        # im Hotspot dessen IP; als Zeit-Master die Adresse im eigenen WLAN (dort gibt es keine Standardroute)
+        MdnsPublisher(cfg["cam_id"], int(cfg["port"]),
+                      ip_source=lambda: (wifi.ip if wifi else None) or (ts.server if ts.is_master else None))
 
     clean = {"v": False}
 

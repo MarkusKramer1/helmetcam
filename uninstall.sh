@@ -7,7 +7,7 @@ sudo rm -f /etc/systemd/system/camrec.service /usr/local/bin/camrec /etc/camrec.
   /etc/udev/rules.d/99-camrec-realsense.rules /etc/polkit-1/rules.d/50-camrec.rules \
   /etc/polkit-1/localauthority/50-local.d/50-camrec.pkla /etc/systemd/logind.conf.d/50-camrec.conf \
   /etc/sudoers.d/camrec-chrony /etc/chrony/conf.d/camrec-client.conf /etc/chrony/conf.d/camrec-master.conf \
-  /etc/chrony/camrec-client.conf.aus-wegen-master
+  /etc/chrony/camrec-client.conf.aus-wegen-master /usr/local/sbin/camrec-timeserver /etc/camrec-timeserver.conf
 # Internet-Zeitserver wieder an (chrony selbst bleibt installiert)
 if [[ -f /etc/chrony/chrony.conf ]]; then
   sudo sed -i -E 's/^#camrec# //' /etc/chrony/chrony.conf

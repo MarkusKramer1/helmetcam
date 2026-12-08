@@ -12,6 +12,11 @@ einen NTP-Server (chrony) unter 10.42.0.1. Dieser Dienst
     weggelaufen ist, und schreibt das in <data_dir>/zeitabgleich.csv und als zeit.json in jede Aufnahme seit
     dem letzten Abgleich. Nach Aufnahmen misst der Dienst automatisch, sobald der Master wieder in Reichweite ist.
 
+Dieser Laptop kann auch selbst Zeit-Master werden (Knopf in der Webapp, set_master): der Dienst ruft dann die
+root-eigene Kopie von tools/timeserver auf (sudo -n /usr/local/sbin/camrec-timeserver start --no-watch | stop,
+beides von setup.sh eingerichtet). Die WLAN-Karte spannt dann „CAMZEIT“ auf, der Handy-Hotspot ist so lange getrennt;
+das Handy erreicht die Webapp im WLAN des Masters unter http://10.42.0.1.
+
 Während einer Aufnahme wird weder das WLAN gewechselt noch die Uhr gestellt (Zeitsprung in den Daten).
 Der letzte Abgleich steht in <data_dir>/.zeitsync.json und gilt bis zum nächsten Neustart des Laptops.
 
@@ -31,6 +36,9 @@ from .camera import CamError, log
 
 CLIENT_CON = "camrec-zeit"          # WLAN-Profil zum Master (von setup.sh, autoconnect aus)
 MASTER_CON = "camrec-zeitmaster"    # WLAN-Profil des Masters selbst (von tools/timeserver)
+TS_HELPER = "/usr/local/sbin/camrec-timeserver"           # root-eigene Kopie von tools/timeserver (setup.sh)
+MASTER_CONF = Path("/etc/chrony/conf.d/camrec-master.conf")  # liegt nur da, solange der Zeit-Master läuft
+MASTER_DELAY_S = 5          # vor dem WLAN-Wechsel warten, damit die Webapp den Hinweis noch anzeigen kann
 DEFAULT_SSID = "CAMZEIT"
 DEFAULT_SERVER = "10.42.0.1"
 SCAN_S = 20                 # so oft nach dem Master-WLAN suchen
@@ -90,6 +98,7 @@ class TimeSync:
     def __init__(self, cfg, cam, settings, wifi=None, alarms=None):
         self.cam, self.settings, self.wifi, self.alarms = cam, settings, wifi, alarms
         self.ssid = cfg.get("timesync_ssid", DEFAULT_SSID)
+        self.psk = cfg.get("timesync_psk", self.ssid * 2)    # nur für den Hinweis in der Webapp (Handy verbinden)
         self.server = cfg.get("timesync_server", DEFAULT_SERVER)
         self.cam_id = cfg.get("cam_id", "CAM?")
         self.data_dir = Path(cfg["data_dir"]).expanduser()
@@ -99,6 +108,11 @@ class TimeSync:
         self.chronyc = shutil.which("chronyc") or "/usr/bin/chronyc"
         self.problem = None          # Grund, warum kein Abgleich möglich ist (fehlt etwas?)
         self.is_master = False       # dieser Laptop spannt selbst das Master-WLAN auf
+        self.port = int(cfg.get("port", 80))
+        self.master_problem = self._check_master_helper()   # Grund, warum er nicht per Knopf Master werden kann
+        self.master_busy = False     # Zeit-Master wird gerade gestartet/beendet
+        self.master_phase = ""
+        self.master_error = None
         self.seen_at = 0.0           # zuletzt Master-WLAN gesehen (time.time)
         self.busy = False
         self.phase = ""
@@ -156,6 +170,10 @@ class TimeSync:
             "busy": self.busy, "phase": self.phase, "error": self.error,
             "ref": tr["ref"] if tr else None, "error_bound_ms": err_ms,
             "auto": bool(self.settings.values.get("auto_timesync", True)),
+            "master": {"available": self.master_problem is None, "problem": self.master_problem,
+                       "busy": self.master_busy, "phase": self.master_phase, "error": self.master_error,
+                       "psk": self.psk,
+                       "url": f"http://{self.server}" + ("" if self.port == 80 else f":{self.port}")},
         }
 
     def summary(self):
@@ -181,6 +199,19 @@ class TimeSync:
                 return f"WLAN-Profil {CLIENT_CON} fehlt – ./setup.sh erneut ausführen"
         return None
 
+    def _check_master_helper(self):
+        if not Path(TS_HELPER).exists():
+            return f"{TS_HELPER} fehlt – ./setup.sh erneut ausführen"
+        try:
+            _run(["/usr/bin/sudo", "-n", "-l", TS_HELPER, "stop"], timeout=5)
+        except Exception:
+            return "sudo-Regel für den Zeit-Master fehlt – ./setup.sh erneut ausführen"
+        return None
+
+    def in_master_net(self, ip):
+        """Client im WLAN, das dieser Laptop als Zeit-Master aufspannt (10.42.0.0/24)?"""
+        return self.is_master and ip.rpartition(".")[0] == self.server.rpartition(".")[0]
+
     def _active_cons(self):
         out = []
         for line in _nm("-t", "-f", "NAME,TYPE,DEVICE", "connection", "show", "--active").splitlines():
@@ -200,15 +231,37 @@ class TimeSync:
             self.tracking = None
         return self.tracking
 
+    def _cleanup_stale_master(self):
+        """Zeit-Master-Einstellung von chrony übrig, das WLAN aber aus (z. B. Neustart als Master): aufräumen,
+        sonst folgt die Uhr nicht mehr dem Master und dieser Laptop gibt weiter seine eigene Zeit aus."""
+        try:
+            if not MASTER_CONF.exists() or self.master_problem:
+                return
+            if MASTER_CON in [c[0] for c in self._active_cons()]:
+                return
+            log("Zeit: Zeit-Master-Einstellung übrig, WLAN aber aus – räume auf")
+            self._helper("stop")
+        except Exception as ex:
+            log("Zeit: Aufräumen Zeit-Master:", ex)
+
+    def _helper(self, *args, timeout=150):
+        r = subprocess.run(["/usr/bin/sudo", "-n", TS_HELPER, *args], capture_output=True, text=True, timeout=timeout)
+        if r.returncode != 0:
+            lines = [ln.strip() for ln in (r.stderr + "\n" + r.stdout).splitlines() if ln.strip()]
+            msg = next((ln for ln in reversed(lines) if ln.startswith("FEHLER")), lines[-1] if lines else "")
+            raise RuntimeError(msg.removeprefix("FEHLER: ") or f"camrec-timeserver {args[0]}: Fehler {r.returncode}")
+        return r.stdout
+
     def _loop(self):
         announced = False
+        self._cleanup_stale_master()
         while True:
             try:
                 names = [c[0] for c in self._active_cons()]
                 self.is_master = MASTER_CON in names
                 self.problem = self._check_setup()
                 # während einer Aufnahme nicht scannen (kann die Verbindung zum Handy kurz stören)
-                if not self.busy and not self.cam.want_recording:
+                if not self.busy and not self.master_busy and not self.cam.want_recording:
                     if CLIENT_CON in names or self.is_master or self._scan():
                         if not self.master_visible and not self.last and not announced and not self.is_master:
                             announced = True
@@ -220,7 +273,8 @@ class TimeSync:
                     self._read_tracking()
                 since = self.last["at"] if self.last else timedrift.boot_time()
                 now = time.time()
-                recs = [r for r in timedrift.recordings_between(self.data_dir, since, now) if r["end"]]
+                recs = [r for r in timedrift.recordings_between(self.data_dir, since, now)
+                        if r["end"] and not r["master"]]
                 self.pending = len(recs)
                 self.pending_settled = sum(1 for r in recs if now - r["end"] >= AUTO_AFTER_REC_S)
                 if self._want_auto():
@@ -232,6 +286,7 @@ class TimeSync:
 
     def _want_auto(self):
         return (self.settings.values.get("auto_timesync", True) and self.problem is None and not self.busy
+                and not self.master_busy
                 and not self.is_master and (self.last is None or self.pending_settled > 0) and self.master_visible
                 and not self.cam.want_recording and time.time() - self.failed_at > RETRY_AUTO_S)
 
@@ -247,6 +302,8 @@ class TimeSync:
         with self._lock:
             if self.busy:
                 return False
+            if self.master_busy:
+                raise CamError("Zeit-Master wird gerade gestartet oder beendet")
             self.busy, self.error, self.phase = True, None, "Startet …"
         threading.Thread(target=self._sync, args=(auto,), daemon=True, name="timesync-run").start()
         return True
@@ -375,3 +432,60 @@ class TimeSync:
                 _nm("--wait", "30", "connection", "up", prev, timeout=40)
             except Exception as ex:
                 log(f"Zeit: zurück zu {prev}:", ex)
+
+    # ------------------------------------------------------------------ dieser Laptop als Zeit-Master
+    def set_master(self, on):
+        """Zeit-Master starten (on=True) oder beenden, im Hintergrund. Wirft CamError, wenn es gerade nicht geht."""
+        if self.master_problem:
+            raise CamError(self.master_problem)
+        if self.cam.want_recording:
+            raise CamError("Nicht während einer Aufnahme (WLAN-Wechsel) – erst stoppen")
+        with self._lock:
+            if self.busy:
+                raise CamError("Zeitabgleich läuft gerade – gleich noch einmal versuchen")
+            if self.master_busy or bool(on) == self.is_master:
+                return False
+            self.master_busy, self.master_error = True, None
+            self.master_phase = (f"Wechsle gleich ins eigene WLAN „{self.ssid}“ – Handy-Hotspot wird getrennt" if on
+                                 else "Beende gleich den Zeit-Master – zurück zum Handy-Hotspot")
+        threading.Thread(target=self._master_run, args=(bool(on),), daemon=True, name="timemaster").start()
+        return True
+
+    def _master_run(self, on):
+        hold = self.wifi.lock if self.wifi is not None else nullcontext()
+        say = self.alarms.speaker.say if self.alarms else (lambda *a: None)
+        try:
+            time.sleep(MASTER_DELAY_S)   # die Webapp soll den Hinweis noch zeigen, bevor die Verbindung weg ist
+            with hold:
+                if on:
+                    if self.cam.want_recording:
+                        raise CamError("Aufnahme wurde gestartet – Zeit-Master nicht gestartet")
+                    self.master_phase = f"Starte Zeit-Master (WLAN „{self.ssid}“) …"
+                    log(f"Zeit: starte Zeit-Master (WLAN {self.ssid}, NTP {self.server})")
+                    try:
+                        self._helper("start", "--no-watch")
+                    except Exception:
+                        try:                    # halb gestartet: chrony und WLAN wieder wie vorher
+                            self._helper("stop")
+                        except Exception as ex2:
+                            log("Zeit: Aufräumen nach Fehlstart:", ex2)
+                        raise
+                    self.is_master = True
+                    log("Zeit: dieser Laptop ist jetzt Zeit-Master")
+                    say("info", "Zeit-Master gestartet.")
+                else:
+                    self.master_phase = "Beende Zeit-Master …"
+                    log("Zeit: beende Zeit-Master")
+                    self._helper("stop")
+                    self.is_master = False
+                    log("Zeit: Zeit-Master beendet")
+                    say("info", "Zeit-Master beendet.")
+        except Exception as ex:
+            self.master_error = str(ex)
+            log("Zeit: Zeit-Master " + ("starten" if on else "beenden") + " fehlgeschlagen:", ex)
+            say("warn", "Zeit-Master " + ("starten" if on else "beenden") + " fehlgeschlagen.")
+        finally:
+            self.master_busy, self.master_phase = False, ""
+            if self.wifi is not None:
+                self.wifi.kick()
+            self._wake.set()

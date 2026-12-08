@@ -93,7 +93,8 @@ def boot_time():
 def recordings_between(data_dir, t0, t1):
     """Aufnahme-Ordner (auch Teile), die zwischen t0 und t1 (Unix-Zeit) begonnen haben.
 
-    -> [{"dir", "name", "start", "end"}]; end ist None, wenn die Aufnahme nicht sauber abgeschlossen wurde.
+    -> [{"dir", "name", "start", "end", "master"}]; end ist None, wenn die Aufnahme nicht sauber abgeschlossen wurde;
+    master: der Laptop war bei der Aufnahme selbst der Zeit-Master (seine Uhr ist die Referenz, kein zeit.json nötig).
     """
     out = []
     for d in Path(data_dir).expanduser().iterdir():
@@ -113,14 +114,16 @@ def recordings_between(data_dir, t0, t1):
             continue
         s = meta.get("summary") or {}
         end = s.get("t_end_unix") or (start + s["duration_s"] if "duration_s" in s else None)
-        out.append({"dir": d, "name": d.name, "start": start, "end": end})
+        master = bool((meta.get("timesync") or {}).get("is_master"))
+        out.append({"dir": d, "name": d.name, "start": start, "end": end, "master": master})
     return sorted(out, key=lambda r: r["start"])
 
 
 def pending_count(data_dir, since, settle_s=0):
     """Abgeschlossene Aufnahmen seit `since`, deren Ende mindestens settle_s zurückliegt."""
     now = time.time()
-    return sum(1 for r in recordings_between(data_dir, since, now) if r["end"] and now - r["end"] >= settle_s)
+    return sum(1 for r in recordings_between(data_dir, since, now)
+               if r["end"] and not r["master"] and now - r["end"] >= settle_s)
 
 
 def record(data_dir, cam_id, prev, before, after, note=""):
@@ -144,7 +147,7 @@ def record(data_dir, cam_id, prev, before, after, note=""):
         kind = "konstant (kein Abgleich davor in diesem Systemstart – Drift unbekannt, nur grob)"
         unc = None
     drift_ppm = round(b * 1e6, 3) if prev else None
-    recs = recordings_between(data_dir, t0, t1)
+    recs = [r for r in recordings_between(data_dir, t0, t1) if not r["master"]]
     for r in recs:
         def at(t):
             return round((o0 + b * (t - t0)) * 1000, 3) if t is not None else None
